@@ -154,8 +154,8 @@ const layoutHtml = (title: string, body: string): string => `<!doctype html>
 <body>
 <div class="wrap">
 <nav>
-  <a class="brand" href="/"><span class="sq"></span><span>blank</span></a>
-  <div><a href="/docs">docs</a> · <a href="/llms.txt">llms.txt</a> · <a href="${REPO}">source</a></div>
+  <a class="brand" href="/"><img src="/brand/blank-mark.svg" width="18" height="18" alt=""><span>blank</span></a>
+  <div><a href="/docs">docs</a> · <a href="/brand/">brand</a> · <a href="/llms.txt">llms.txt</a> · <a href="${REPO}">source</a></div>
 </nav>
 ${body}
 </div>

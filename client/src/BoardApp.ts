@@ -1313,7 +1313,12 @@ const BoardAppBase = BoardDef.make({
       ).children(
         h.div.class("flex items-center gap-3 min-w-0").children(
           h.div.class("flex items-center gap-2 shrink-0").children(
-            h.span.class("inline-block w-2.5 h-2.5 rounded-[3px] bg-zinc-950"),
+            h.img
+              .attr("src", "/brand/blank-mark.svg")
+              .attr("alt", "")
+              .attr("width", "18")
+              .attr("height", "18")
+              .class("w-[18px] h-[18px] shrink-0"),
             h.span.class("font-semibold tracking-tight text-sm").children("blank"),
             model.connectionStatus === "connected"
               ? h.span

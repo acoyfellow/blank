@@ -29,6 +29,10 @@ export default {
       return Response.json({ ok: true, service: "blank" })
     }
 
+    if (url.pathname === "/brand") {
+      return Response.redirect(new URL("/brand/", url.origin).toString(), 308)
+    }
+
     const docsResponse = handleDocsRequest(url.pathname)
     if (docsResponse) {
       return docsResponse

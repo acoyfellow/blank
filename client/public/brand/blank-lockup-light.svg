@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 148" fill="none">
+  <g transform="translate(8 12) scale(0.172)">
+  <rect x="64" y="64" width="384" height="384" rx="88" fill="#FFFFFF" stroke="#09090B" stroke-width="34"/>
+  <rect x="128" y="128" width="256" height="256" rx="40" fill="none" stroke="#09090B" stroke-opacity="0.1" stroke-width="10"/>
+  <circle cx="352" cy="160" r="34" fill="#F59E0B"/>
+  </g>
+  <text x="114" y="68" fill="#09090B" font-family="Google Sans Flex, Inter, system-ui, sans-serif" font-size="56" font-weight="600" letter-spacing="-2">blank</text>
+  <text x="116" y="106" fill="#71717A" font-family="Google Sans Flex, Inter, system-ui, sans-serif" font-size="18" font-weight="400">One Durable Object for parallel coding agents.</text>
+</svg>

@@ -46,7 +46,7 @@ cat > wrangler.deploy.local.jsonc <<JSON
     "directory": "./client/dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/health", "/llms.txt", "/docs", "/docs/*", "/api/*", "/mcp"]
+    "run_worker_first": ["/health", "/llms.txt", "/docs", "/docs/*", "/brand", "/api/*", "/mcp"]
   },
   "durable_objects": {
     "bindings": [

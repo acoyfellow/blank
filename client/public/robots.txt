@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://blank.customer0.dev/sitemap.xml
