@@ -64,12 +64,12 @@ async function main() {
   })
 
   await fetch(`${BASE}/api/demo/clear`, { method: "POST" })
-  await page.goto(`${BASE}/?demo=1`, { waitUntil: "networkidle" })
+  await page.goto(`${BASE}/`, { waitUntil: "networkidle" })
   await sleep(900)
 
   const swarm = spawn("node", ["scripts/demo-x.mjs"], {
     cwd: ROOT,
-    env: { ...process.env, BLANK_URL: BASE, DEMO_SPEED: "1.15" },
+    env: { ...process.env, BLANK_URL: BASE, DEMO_SPEED: "1.1" },
     stdio: "inherit"
   })
 
@@ -78,6 +78,15 @@ async function main() {
       code === 0 ? resolve() : reject(new Error(`swarm exited ${code}`))
     )
   })
+
+  await page.waitForSelector('button[aria-label="6 agents connected"]', {
+    timeout: 15000
+  })
+  await sleep(450)
+  await page.locator('button[aria-label="6 agents connected"]').click()
+  await page.waitForSelector("text=Connect an agent", { timeout: 10000 })
+  await sleep(1700)
+  await page.locator('button[aria-label="Close agents panel"]').click()
 
   await page.waitForSelector("text=Choose edge cache TTL for /v1/search", {
     timeout: 15000

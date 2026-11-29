@@ -36,12 +36,22 @@ async function run() {
   console.log(`[blank] cleared -> blank slate at ${BASE}`)
   await sleep(1600)
 
-  const lead = { name: "lead", via: "ada", kind: "agent" }
-  const w1 = { name: "worker-1", via: "ada", kind: "agent" }
-  const w2 = { name: "worker-2", via: "ada", kind: "agent" }
-  const w3 = { name: "worker-3", via: "ada", kind: "agent" }
-  const reviewer = { name: "reviewer", via: "ada", kind: "agent" }
-  const deployer = { name: "deployer", via: "ada", kind: "agent" }
+  const lead = { name: "lead", via: "ada", kind: "agent", model: "claude-opus-4.5" }
+  const w1 = { name: "worker-1", via: "ada", kind: "agent", model: "claude-sonnet-4" }
+  const w2 = { name: "worker-2", via: "ada", kind: "agent", model: "gpt-5.2" }
+  const w3 = { name: "worker-3", via: "ada", kind: "agent", model: "gemini-4-neon" }
+  const reviewer = { name: "reviewer", via: "ada", kind: "agent", model: "claude-sonnet-4" }
+  const deployer = { name: "deployer", via: "ada", kind: "agent", model: "gpt-5.2" }
+
+  await Promise.all([
+    mcp("blank_heartbeat", { actor: lead, status: "ready", harness: "mcp", labels: [{ key: "role", value: "lead" }] }),
+    mcp("blank_heartbeat", { actor: w1, status: "ready", harness: "mcp", labels: [{ key: "role", value: "build" }] }),
+    mcp("blank_heartbeat", { actor: w2, status: "ready", harness: "mcp", labels: [{ key: "gate", value: "product" }] }),
+    mcp("blank_heartbeat", { actor: w3, status: "ready", harness: "http", labels: [{ key: "area", value: "ui" }] }),
+    mcp("blank_heartbeat", { actor: reviewer, status: "ready", harness: "mcp", labels: [{ key: "role", value: "review" }] }),
+    mcp("blank_heartbeat", { actor: deployer, status: "ready", harness: "http", labels: [{ key: "role", value: "deploy" }] })
+  ])
+  await sleep(2400)
 
   console.log("[lead] posting 5 tasks with dependency graph...")
 
