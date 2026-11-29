@@ -676,9 +676,8 @@ const ThreadPane = BoardDef.fragment((h, model: BoardModel) => {
               isWaiting && h.span.class("hidden sm:inline").children("Unblock")
             )
         ),
-        h.div.class("hidden sm:flex items-center justify-between text-[11px] text-zinc-400 px-1").children(
-          h.span.children("Enter to send · Shift+Enter for new line"),
-          model.connectionStatus !== "connected" &&
+        model.connectionStatus !== "connected" &&
+          h.div.class("flex items-center justify-end text-[11px] px-1").children(
             h.span.class(
               model.connectionStatus === "offline" ? "text-rose-600" : "text-amber-600"
             ).children(
@@ -686,7 +685,7 @@ const ThreadPane = BoardDef.fragment((h, model: BoardModel) => {
                 ? "Offline — drafts stay saved locally"
                 : "Reconnecting..."
             )
-        )
+          )
       )
     )
   )
