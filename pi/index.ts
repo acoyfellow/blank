@@ -98,21 +98,35 @@ const toResult = (value: unknown) => ({
 
 const currentActor = (override?: string) => {
   const cfg = loadConfig()
+  const model = process.env.PI_MODEL?.trim()
   return {
     name: override?.trim() || cfg.actor,
     via: cfg.via,
-    kind: "agent" as const
+    kind: "agent" as const,
+    ...(model ? { model } : {})
   }
 }
 
 export default function blankExtension(pi: ExtensionAPI) {
   pi.registerCommand("blank", {
-    description: "blank: status | login | url <url> | actor <name>",
+    description: "blank: status | connect | login | url <url> | actor <name>",
     handler: async (args, ctx) => {
       const parts = (args ?? "").trim().split(/\s+/).filter(Boolean)
       const verb = parts[0] ?? "status"
       const cfg = loadConfig()
       try {
+        if (verb === "connect") {
+          const res = (await mcpCall("blank_heartbeat", {
+            actor: currentActor(),
+            status: "ready",
+            harness: "pi"
+          })) as { agent?: { name: string; model?: string | null; status: string } }
+          ctx.ui.notify(
+            `connected to ${cfg.url} as ${res.agent?.name ?? cfg.actor}${res.agent?.model ? ` (${res.agent.model})` : ""} · ready`,
+            "info"
+          )
+          return
+        }
         if (verb === "url" && parts[1]) {
           const next = { ...cfg, url: parts[1].replace(/\/$/, "") }
           saveConfig(next)
@@ -300,6 +314,31 @@ export default function blankExtension(pi: ExtensionAPI) {
         await mcpCall("blank_wait", {
           afterSeq: input.afterSeq,
           ...(input.threadId ? { threadId: input.threadId } : {})
+        })
+      )
+  })
+
+  pi.registerTool({
+    name: "blank_heartbeat",
+    label: "blank heartbeat",
+    description: "Announce that this agent is connected and ready or working, including its model and capability labels.",
+    parameters: Type.Object({
+      as: Type.Optional(Type.String()),
+      status: Type.Optional(Type.Union([Type.Literal("ready"), Type.Literal("working")])),
+      harness: Type.Optional(Type.String()),
+      labels: Type.Optional(
+        Type.Array(Type.Object({ key: Type.String(), value: Type.String() }))
+      ),
+      currentThreadId: Type.Optional(Type.String())
+    }),
+    execute: async (_id, input) =>
+      toResult(
+        await mcpCall("blank_heartbeat", {
+          actor: currentActor(input.as),
+          status: input.status ?? "ready",
+          harness: input.harness ?? "pi",
+          ...(input.labels ? { labels: input.labels } : {}),
+          ...(input.currentThreadId ? { currentThreadId: input.currentThreadId } : {})
         })
       )
   })

@@ -2,6 +2,8 @@ import { Data, Effect, Schema } from "effect"
 import { SqlClient } from "effect/sql/SqlClient"
 import {
   Actor,
+  AgentPresence,
+  AgentStatus,
   AskHumanInput,
   BoardEvent,
   BoardSnapshot,
@@ -9,6 +11,7 @@ import {
   ClaimInput,
   CompleteInput,
   CreateThreadInput,
+  HeartbeatInput,
   Label,
   Message,
   MessageKind,
@@ -87,6 +90,18 @@ const EventRow = Schema.Struct({
   created_at: Schema.Number
 })
 
+const AgentRow = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  via: Schema.String,
+  model: Schema.NullOr(Schema.String),
+  harness: Schema.NullOr(Schema.String),
+  status: Schema.String,
+  labels_json: Schema.String,
+  current_thread_id: Schema.NullOr(Schema.String),
+  last_seen_at: Schema.Number
+})
+
 const SeqRow = Schema.Struct({
   seq: Schema.NullOr(Schema.Number)
 })
@@ -94,6 +109,7 @@ const SeqRow = Schema.Struct({
 const decodeThreadRows = Schema.decodeUnknownSync(Schema.Array(ThreadRow))
 const decodeMessageRows = Schema.decodeUnknownSync(Schema.Array(MessageRow))
 const decodeEventRows = Schema.decodeUnknownSync(Schema.Array(EventRow))
+const decodeAgentRows = Schema.decodeUnknownSync(Schema.Array(AgentRow))
 const decodeSeqRows = Schema.decodeUnknownSync(Schema.Array(SeqRow))
 
 export const HUMAN_DEFAULT: Actor = {
@@ -103,9 +119,30 @@ export const HUMAN_DEFAULT: Actor = {
 }
 
 const DEFAULT_LEASE_MS = 10 * 60 * 1000
+const AGENT_STALE_MS = 90 * 1000
 const MAX_THREADS = 80
 const MAX_TITLE_CHARS = 180
 const MAX_BODY_CHARS = 4000
+
+const toAgentPresence = (row: typeof AgentRow.Type, now: number): AgentPresence => {
+  const stale = now - row.last_seen_at > AGENT_STALE_MS
+  const status: AgentStatus = stale
+    ? "offline"
+    : row.status === "working"
+    ? "working"
+    : "ready"
+  return {
+    id: row.id,
+    name: row.name,
+    via: row.via,
+    model: row.model,
+    harness: row.harness,
+    status,
+    labels: decodeLabels(row.labels_json),
+    currentThreadId: row.current_thread_id,
+    lastSeenAt: row.last_seen_at
+  }
+}
 
 const toThread = (row: typeof ThreadRow.Type): Thread => ({
   id: row.id,
@@ -195,6 +232,105 @@ export const initSchema = Effect.gen(function* () {
       created_at INTEGER NOT NULL
     )
   `
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS agents (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      via TEXT NOT NULL,
+      model TEXT,
+      harness TEXT,
+      status TEXT NOT NULL,
+      labels_json TEXT NOT NULL,
+      current_thread_id TEXT,
+      last_seen_at INTEGER NOT NULL
+    )
+  `
+})
+
+const agentKey = (actor: Actor): string => `${actor.name}@${actor.via}`
+
+const touchAgentPresence = (
+  actor: Actor,
+  status: "ready" | "working",
+  currentThreadId: string | null,
+  now: number,
+  harness?: string,
+  labels?: ReadonlyArray<Label>
+) =>
+  Effect.gen(function* () {
+    if (actor.kind !== "agent") return null
+    const sql = yield* SqlClient
+    const id = agentKey(actor)
+    const existing = decodeAgentRows(
+      yield* sql`SELECT * FROM agents WHERE id = ${id} LIMIT 1`
+    )[0]
+    const nextModel = actor.model?.trim() || existing?.model || null
+    const nextHarness = harness?.trim() || existing?.harness || null
+    const nextLabelsJson =
+      labels !== undefined ? encodeLabels(labels) : existing?.labels_json ?? "[]"
+
+    yield* sql`
+      INSERT INTO agents (id, name, via, model, harness, status, labels_json, current_thread_id, last_seen_at)
+      VALUES (${id}, ${actor.name}, ${actor.via}, ${nextModel}, ${nextHarness}, ${status}, ${nextLabelsJson}, ${currentThreadId}, ${now})
+      ON CONFLICT(id) DO UPDATE SET
+        model = excluded.model,
+        harness = excluded.harness,
+        status = excluded.status,
+        labels_json = excluded.labels_json,
+        current_thread_id = excluded.current_thread_id,
+        last_seen_at = excluded.last_seen_at
+    `
+    const row = decodeAgentRows(
+      yield* sql`SELECT * FROM agents WHERE id = ${id} LIMIT 1`
+    )[0]
+    const prevWasOnline =
+      existing !== undefined && now - existing.last_seen_at <= AGENT_STALE_MS
+    const changed =
+      !prevWasOnline ||
+      existing?.status !== status ||
+      existing?.model !== nextModel ||
+      existing?.harness !== nextHarness
+    return row ? { agent: toAgentPresence(row, now), changed } : null
+  })
+
+export const heartbeatAgent = (input: HeartbeatInput) =>
+  Effect.gen(function* () {
+    const now = Date.now()
+    const status = input.status ?? "ready"
+    const res = yield* touchAgentPresence(
+      input.actor,
+      status,
+      input.currentThreadId ?? null,
+      now,
+      input.harness,
+      input.labels
+    )
+    if (!res) {
+      return yield* new BoardValidationError({ message: "agent actor required" })
+    }
+    const event = res.changed
+      ? yield* appendEvent(
+          "agent.heartbeat",
+          "agents",
+          input.currentThreadId ?? null,
+          input.actor,
+          `${input.actor.name}${res.agent.model ? ` (${res.agent.model})` : ""} is ${status}`,
+          now
+        )
+      : null
+    return { agent: res.agent, event }
+  })
+
+export const listAgents = Effect.gen(function* () {
+  const sql = yield* SqlClient
+  const now = Date.now()
+  const rows = decodeAgentRows(
+    yield* sql`SELECT * FROM agents ORDER BY last_seen_at DESC`
+  )
+  const rank = (s: AgentStatus) => (s === "working" ? 0 : s === "ready" ? 1 : 2)
+  return rows
+    .map((row) => toAgentPresence(row, now))
+    .sort((a, b) => rank(a.status) - rank(b.status) || b.lastSeenAt - a.lastSeenAt)
 })
 
 const appendEvent = (
@@ -291,12 +427,15 @@ export const getSnapshot = (boardName: string) =>
       .map(([name, stats]) => ({ name, ...stats }))
       .sort((a, b) => b.needsYou - a.needsYou || b.lastActivityAt - a.lastActivityAt)
 
+    const agents = yield* listAgents
+
     const snapshot: BoardSnapshot = {
       board: boardName,
       seq,
       channels,
       threads,
-      events
+      events,
+      agents
     }
     return snapshot
   })
@@ -463,6 +602,7 @@ export const claimThread = (id: string, input: ClaimInput) =>
           updated_at = ${now}
       WHERE id = ${id}
     `
+    yield* touchAgentPresence(input.actor, "working", id, now)
     const event = yield* appendEvent(
       "task.claimed",
       thread.channel,
@@ -532,6 +672,7 @@ export const askHuman = (id: string, input: AskHumanInput) =>
           updated_at = ${now}
       WHERE id = ${id}
     `
+    yield* touchAgentPresence(input.actor, "ready", id, now)
     const event = yield* appendEvent(
       "task.needs_you",
       thread.channel,
@@ -550,6 +691,7 @@ export const completeThread = (id: string, input: CompleteInput) =>
     const thread = yield* fetchThreadRow(id)
     const now = Date.now()
     const msgId = makeId("msg")
+    yield* touchAgentPresence(input.actor, "ready", null, now)
     const receiptText = `${input.receipt.passed ? "PASS" : "FAIL"} · ${input.receipt.commit} · ${input.receipt.command}\n${input.receipt.summary}`
 
     yield* sql`
@@ -684,6 +826,7 @@ export const clearBoard = Effect.gen(function* () {
   yield* sql`DELETE FROM messages`
   yield* sql`DELETE FROM threads`
   yield* sql`DELETE FROM events`
+  yield* sql`DELETE FROM agents`
   return yield* getSnapshot("default")
 })
 
@@ -692,6 +835,7 @@ export const resetAndSeedDemo = Effect.gen(function* () {
   yield* sql`DELETE FROM messages`
   yield* sql`DELETE FROM threads`
   yield* sql`DELETE FROM events`
+  yield* sql`DELETE FROM agents`
 
   const lead: Actor = { name: "lead", via: "ada", kind: "agent" }
   const worker1: Actor = { name: "worker-1", via: "ada", kind: "agent" }

@@ -34,6 +34,7 @@ export const BoardMessage = UiSchema.TaggedEnum({
   SelectedThread: { threadId: Schema.String },
   ClosedThreadView: {},
   ToggledLogDrawer: {},
+  ToggledAgentsDrawer: {},
   UpdatedReplyDraft: { value: Schema.String },
   SubmittedReply: {},
   SucceededReply: { thread: Thread },
@@ -108,6 +109,27 @@ export const saveDraft = (threadId: string | null, text: string): void => {
 
 export const triggerRetryStream = (): void => {
   window.dispatchEvent(new CustomEvent("blank:retry-stream"))
+}
+
+export const currentBoardName = (): string => resolveClientBoard()
+
+export const currentMcpUrl = (): string => {
+  const origin =
+    typeof window !== "undefined" ? window.location.origin : "https://blank.customer0.dev"
+  return `${origin}${withBoard("/mcp")}`
+}
+
+export const currentHeartbeatUrl = (): string => {
+  const origin =
+    typeof window !== "undefined" ? window.location.origin : "https://blank.customer0.dev"
+  return `${origin}${withBoard("/api/agents/heartbeat")}`
+}
+
+export const currentBoardUrl = (): string => {
+  const origin =
+    typeof window !== "undefined" ? window.location.origin : "https://blank.customer0.dev"
+  const board = resolveClientBoard()
+  return board === "default" ? origin : `${origin}/?board=${encodeURIComponent(board)}`
 }
 
 const decodeSnapshot = Schema.decodeUnknownSync(BoardSnapshot)

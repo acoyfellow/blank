@@ -137,6 +137,20 @@ export const IconCopy = <M>(h: Html.H<M>, cls = "w-3.5 h-3.5") =>
     "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"
   ])
 
+export const IconCpu = <M>(h: Html.H<M>, cls = "w-3.5 h-3.5") =>
+  svgBase(h, cls, [
+    "M6 6h12v12H6z",
+    "M9 9h6v6H9z",
+    "M9 2v4",
+    "M15 2v4",
+    "M9 18v4",
+    "M15 18v4",
+    "M2 9h4",
+    "M2 15h4",
+    "M18 9h4",
+    "M18 15h4"
+  ])
+
 export const StateIcon = <M>(h: Html.H<M>, state: TaskState, cls = "w-4 h-4") => {
   switch (state) {
     case "needs-you":

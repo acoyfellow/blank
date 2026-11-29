@@ -3,6 +3,7 @@ import { Button, Select } from "@effect/ui-kit"
 import { Html } from "@effect/ui/html"
 import { Layer, Schema } from "effect"
 import {
+  AgentPresence,
   BoardEvent,
   BoardSnapshot,
   Message,
@@ -25,6 +26,9 @@ import {
   StateFilter,
   boardStreamSubscription,
   clockTickSubscription,
+  currentBoardUrl,
+  currentHeartbeatUrl,
+  currentMcpUrl,
   loadDraft,
   saveDraft,
   scrollStateSubscription,
@@ -40,6 +44,7 @@ import {
   IconChevronDown,
   IconCommit,
   IconCopy,
+  IconCpu,
   IconHand,
   IconLock,
   IconLog,
@@ -70,6 +75,7 @@ export const BoardModel = Schema.Struct({
   selectedThreadId: Schema.NullOr(Schema.String),
   mobileDetailOpen: Schema.Boolean,
   logDrawerOpen: Schema.Boolean,
+  agentsDrawerOpen: Schema.Boolean,
   detail: Schema.NullOr(ThreadDetail),
   replyDraft: Schema.String,
   atBottom: Schema.Boolean,
@@ -97,6 +103,7 @@ const INITIAL_MODEL: BoardModel = {
   selectedThreadId: null,
   mobileDetailOpen: false,
   logDrawerOpen: false,
+  agentsDrawerOpen: false,
   detail: null,
   replyDraft: "",
   atBottom: true,
@@ -417,7 +424,14 @@ const MessageRow = BoardDef.fragment(
           ).children(
             message.kind === "question" && IconBell(h, "w-3.5 h-3.5 text-amber-600"),
             message.kind === "receipt" && IconCheck(h, "w-3.5 h-3.5 text-emerald-600"),
-            formatActor(message.author)
+            formatActor(message.author),
+            message.author.model &&
+              h.span.class(
+                "font-mono text-[11px] font-normal px-1.5 py-0.5 rounded-md",
+                isDark
+                  ? "bg-white/10 text-zinc-300"
+                  : "bg-zinc-100 text-zinc-500"
+              ).children(message.author.model)
           ),
           h.div.class("flex items-center gap-1.5 shrink-0").children(
             h.button
@@ -460,13 +474,32 @@ const ThreadPane = BoardDef.fragment((h, model: BoardModel) => {
     const doneCount = (model.snapshot?.threads ?? []).filter(
       (t) => t.state === "done"
     ).length
+    const onlineAgents = (model.snapshot?.agents ?? []).filter(
+      (a) => a.status !== "offline"
+    )
     return h.div.class(
-      "hidden lg:flex flex-1 flex-col items-center justify-center gap-2 bg-white text-sm text-zinc-400 p-8"
+      "hidden lg:flex flex-1 flex-col items-center justify-center gap-3 bg-white text-sm text-zinc-400 p-8"
     ).children(
       doneCount > 0 && IconCheckCircle(h, "w-5 h-5 text-emerald-500"),
       h.span.children(
-        doneCount > 0 ? `All clear · ${doneCount} completed` : "Waiting for agents..."
-      )
+        doneCount > 0
+          ? `All clear · ${doneCount} completed`
+          : onlineAgents.length > 0
+          ? `${onlineAgents.length} ${onlineAgents.length === 1 ? "agent" : "agents"} ready and waiting`
+          : "Waiting for agents..."
+      ),
+      doneCount === 0 &&
+        (onlineAgents.length > 0
+          ? Button(h, { onPress: BoardMessage.ClickedOpenNewTask() })
+              .class(
+                "h-8 px-3 inline-flex items-center gap-1.5 rounded-lg bg-zinc-950 text-white text-xs font-medium hover:bg-zinc-800 transition"
+              )
+              .children(IconPlus(h, "w-3.5 h-3.5"), "Post a task")
+          : Button(h, { onPress: BoardMessage.ToggledAgentsDrawer() })
+              .class(
+                "h-8 px-3 inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white text-zinc-700 text-xs font-medium hover:bg-zinc-50 hover:text-zinc-950 transition"
+              )
+              .children(IconCpu(h, "w-3.5 h-3.5"), "Connect agents"))
     )
   }
 
@@ -526,7 +559,13 @@ const ThreadPane = BoardDef.fragment((h, model: BoardModel) => {
             (thread.assignee !== null || thread.labels.length > 0 || thread.dependsOn.length > 0) &&
               h.div.class("flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-400").children(
                 thread.assignee &&
-                  h.span.children(formatActor(thread.assignee)),
+                  h.span.class("inline-flex items-center gap-1.5").children(
+                    formatActor(thread.assignee),
+                    thread.assignee.model &&
+                      h.span.class(
+                        "font-mono text-[11px] px-1.5 py-0.5 rounded-md bg-zinc-100 text-zinc-500"
+                      ).children(thread.assignee.model)
+                  ),
                 ...thread.labels.map((label) =>
                   h.span
                     .key(`${label.key}=${label.value}`)
@@ -686,6 +725,179 @@ const ThreadPane = BoardDef.fragment((h, model: BoardModel) => {
                 : "Reconnecting..."
             )
           )
+      )
+    )
+  )
+})
+
+const ConnectSnippet = BoardDef.fragment(
+  (
+    h,
+    item: {
+      readonly id: string
+      readonly title: string
+      readonly subtitle: string
+      readonly code: string
+      readonly copied: boolean
+    }
+  ) =>
+    h.div.key(item.id).class("rounded-xl border border-zinc-200/80 bg-zinc-50/50 p-3.5 flex flex-col gap-2").children(
+      h.div.class("flex items-center justify-between gap-2").children(
+        h.div.class("min-w-0").children(
+          h.div.class("text-xs font-semibold text-zinc-900").children(item.title),
+          h.div.class("text-[11px] text-zinc-500").children(item.subtitle)
+        ),
+        h.button
+          .attr("type", "button")
+          .attr("aria-label", item.copied ? `Copied ${item.title}` : `Copy ${item.title}`)
+          .on(
+            "click",
+            BoardMessage.ClickedCopyMessage({ id: item.id, text: item.code })
+          )
+          .class(
+            "h-7 px-2 inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white text-[11px] font-medium text-zinc-600 hover:text-zinc-950 hover:border-zinc-300 transition shrink-0",
+            item.copied && "text-emerald-700 border-emerald-200 bg-emerald-50"
+          )
+          .children(
+            item.copied ? IconCheck(h, "w-3 h-3") : IconCopy(h, "w-3 h-3"),
+            item.copied ? "Copied" : "Copy"
+          )
+      ),
+      h.pre.class(
+        "text-[11px] font-mono text-zinc-700 bg-white border border-zinc-200/70 rounded-lg p-2.5 overflow-x-auto leading-relaxed m-0"
+      ).children(item.code)
+    )
+)
+
+const AgentsDrawer = BoardDef.fragment((h, model: BoardModel) => {
+  if (!model.agentsDrawerOpen) return null
+  const agents = model.snapshot?.agents ?? []
+  const online = agents.filter((a) => a.status !== "offline")
+  const boardUrl = currentBoardUrl()
+  const mcpUrl = currentMcpUrl()
+  const heartbeatUrl = currentHeartbeatUrl()
+
+  const piSnippet = `pi install git:github.com/acoyfellow/blank\n/blank url ${boardUrl}\n/blank connect`
+  const mcpSnippet = JSON.stringify(
+    { mcpServers: { blank: { url: mcpUrl } } },
+    null,
+    2
+  )
+  const fleetSnippet = `curl -s -X POST ${heartbeatUrl} \\\n  -H "content-type: application/json" \\\n  -d '{"actor":{"name":"worker-1","via":"operator","kind":"agent","model":"claude-sonnet-4"},"status":"ready","harness":"gleam-agents","labels":[{"key":"role","value":"build"}]}'`
+
+  return h.div.class(
+    "fixed inset-0 z-40 bg-zinc-950/25 flex justify-end blank-fade-enter"
+  ).children(
+    h.aside.class(
+      "w-full max-w-md bg-white h-full shadow-2xl border-l border-zinc-200 flex flex-col blank-drawer-enter"
+    ).children(
+      h.div.class("px-5 h-14 border-b border-zinc-100 flex items-center justify-between shrink-0").children(
+        h.div.class("flex items-center gap-2").children(
+          IconCpu(h, "w-4 h-4 text-zinc-500"),
+          h.span.class("text-sm font-semibold text-zinc-950").children("Agents"),
+          h.span.class("text-xs font-mono text-zinc-400 tabular-nums").children(
+            `${online.length} online`
+          )
+        ),
+        Button(h, { onPress: BoardMessage.ToggledAgentsDrawer() })
+          .attr("aria-label", "Close agents panel")
+          .attr("title", "Close")
+          .class(ICON_BTN)
+          .children(IconX(h, "w-4 h-4"))
+      ),
+      h.div.class("flex-1 overflow-y-auto p-5 flex flex-col gap-6").children(
+        h.section.class("flex flex-col gap-2.5").children(
+          h.div.class("text-xs font-semibold text-zinc-900").children("Connected"),
+          agents.length === 0
+            ? h.div.class(
+                "rounded-xl border border-dashed border-zinc-200 p-4 text-xs text-zinc-500 leading-relaxed"
+              ).children(
+                "No agents connected yet. Connect a Pi session, MCP client, or fleet worker below to appear here live."
+              )
+            : h.div.class("flex flex-col divide-y divide-zinc-100 border border-zinc-200/80 rounded-xl overflow-hidden").children(
+                agents.map((agent: AgentPresence) => {
+                  const dotCls =
+                    agent.status === "working"
+                      ? "bg-indigo-500 animate-pulse"
+                      : agent.status === "ready"
+                      ? "bg-emerald-500"
+                      : "bg-zinc-300"
+                  const statusText =
+                    agent.status === "working"
+                      ? "Working"
+                      : agent.status === "ready"
+                      ? "Ready"
+                      : "Offline"
+                  return h.div
+                    .key(agent.id)
+                    .class("px-3.5 py-3 bg-white flex flex-col gap-1.5")
+                    .children(
+                      h.div.class("flex items-center justify-between gap-2").children(
+                        h.div.class("flex items-center gap-2 min-w-0").children(
+                          h.span.class("w-2 h-2 rounded-full shrink-0", dotCls),
+                          h.span.class("text-xs font-medium text-zinc-950 truncate").children(
+                            `${agent.name} via ${agent.via}`
+                          )
+                        ),
+                        h.span.class("text-[11px] text-zinc-400 shrink-0 tabular-nums").children(
+                          `${statusText} · ${formatAge(agent.lastSeenAt, model.now)}`
+                        )
+                      ),
+                      h.div.class("flex flex-wrap items-center gap-1.5 pl-4").children(
+                        agent.model &&
+                          h.span.class(
+                            "font-mono text-[11px] px-1.5 py-0.5 rounded-md bg-zinc-100 text-zinc-600"
+                          ).children(agent.model),
+                        agent.harness &&
+                          h.span.class(
+                            "font-mono text-[11px] px-1.5 py-0.5 rounded-md bg-zinc-50 border border-zinc-200/70 text-zinc-500"
+                          ).children(agent.harness),
+                        ...agent.labels.map((l) =>
+                          h.span
+                            .key(`${l.key}=${l.value}`)
+                            .class("font-mono text-[11px] text-zinc-400")
+                            .children(`${l.key}=${l.value}`)
+                        ),
+                        agent.currentThreadId &&
+                          h.button
+                            .attr("type", "button")
+                            .on(
+                              "click",
+                              BoardMessage.SelectedThread({
+                                threadId: agent.currentThreadId
+                              })
+                            )
+                            .class("text-[11px] text-indigo-600 hover:underline ml-auto")
+                            .children("Open task →")
+                      )
+                    )
+                })
+              )
+        ),
+        h.section.class("flex flex-col gap-3").children(
+          h.div.class("text-xs font-semibold text-zinc-900").children("Connect agents or fleets"),
+          ConnectSnippet(h, {
+            id: "connect-pi",
+            title: "Pi",
+            subtitle: "Install extension, point at this board, and announce ready.",
+            code: piSnippet,
+            copied: model.copiedId === "connect-pi"
+          }),
+          ConnectSnippet(h, {
+            id: "connect-mcp",
+            title: "MCP (Claude Code · Cursor · Codex · gleam-agents)",
+            subtitle: "Point any MCP client at this board's JSON-RPC endpoint.",
+            code: mcpSnippet,
+            copied: model.copiedId === "connect-mcp"
+          }),
+          ConnectSnippet(h, {
+            id: "connect-fleet",
+            title: "Fleet / Terrarium heartbeat",
+            subtitle: "Announce a ready worker with its model, harness, and labels.",
+            code: fleetSnippet,
+            copied: model.copiedId === "connect-fleet"
+          })
+        )
       )
     )
   )
@@ -896,11 +1108,20 @@ const BoardAppBase = BoardDef.make({
         unreadCount: 0,
         pinRequest: (n) => n + 1,
         mobileDetailOpen: true,
-        logDrawerOpen: false
+        logDrawerOpen: false,
+        agentsDrawerOpen: false
       }).run(LoadThread.make({ threadId })),
     ClosedThreadView: ($) => $.evolve({ mobileDetailOpen: false }),
     ToggledLogDrawer: ($) =>
-      $.evolve({ logDrawerOpen: (open) => !open }),
+      $.evolve({
+        logDrawerOpen: (open) => !open,
+        agentsDrawerOpen: false
+      }),
+    ToggledAgentsDrawer: ($) =>
+      $.evolve({
+        agentsDrawerOpen: (open) => !open,
+        logDrawerOpen: false
+      }),
     UpdatedReplyDraft: ($, { value }) => {
       saveDraft($.model.selectedThreadId, value)
       return $.evolve({ replyDraft: value })
@@ -1069,6 +1290,10 @@ const BoardAppBase = BoardDef.make({
     const threads = visibleThreads(model)
     const seq = model.snapshot?.seq ?? 0
     const waitingCount = allThreads.filter((t) => t.state === "needs-you").length
+    const onlineAgents = (model.snapshot?.agents ?? []).filter(
+      (a) => a.status !== "offline"
+    )
+    const anyAgentWorking = onlineAgents.some((a) => a.status === "working")
 
     const filterTabs: ReadonlyArray<{
       readonly id: StateFilter
@@ -1131,6 +1356,35 @@ const BoardAppBase = BoardDef.make({
                   model.swarmRunning ? "Running" : "Demo"
                 )
               ),
+          Button(h, { onPress: BoardMessage.ToggledAgentsDrawer() })
+            .attr(
+              "aria-label",
+              onlineAgents.length > 0
+                ? `${onlineAgents.length} agents connected`
+                : "Connect agents"
+            )
+            .attr(
+              "title",
+              onlineAgents.length > 0
+                ? `${onlineAgents.length} agents online`
+                : "Connect agents or fleets"
+            )
+            .class(
+              "h-8 px-2.5 inline-flex items-center gap-1.5 text-xs font-medium rounded-lg border border-zinc-200/90 bg-white text-zinc-700 hover:bg-zinc-50 hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/15 transition shrink-0"
+            )
+            .children(
+              onlineAgents.length > 0
+                ? h.span.class(
+                    "w-1.5 h-1.5 rounded-full shrink-0",
+                    anyAgentWorking
+                      ? "bg-indigo-500 animate-pulse"
+                      : "bg-emerald-500"
+                  )
+                : IconCpu(h, "w-3.5 h-3.5 text-zinc-500"),
+              onlineAgents.length > 0
+                ? h.span.class("font-mono tabular-nums").children(String(onlineAgents.length))
+                : h.span.class("hidden sm:inline").children("Connect")
+            ),
           Button(h, { onPress: BoardMessage.ToggledLogDrawer() })
             .attr("aria-label", `Event log, cursor ${seq}`)
             .attr("title", `Event log (#${seq})`)
@@ -1233,6 +1487,7 @@ const BoardAppBase = BoardDef.make({
         ThreadPane(h, model)
       ),
 
+      AgentsDrawer(h, model),
       LogDrawer(h, model),
       NewTaskModal(h, model)
     )

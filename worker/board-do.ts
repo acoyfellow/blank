@@ -8,6 +8,7 @@ import {
   ClaimInput,
   CompleteInput,
   CreateThreadInput,
+  HeartbeatInput,
   LivePulse,
   ReplyInput
 } from "../shared/domain"
@@ -24,7 +25,9 @@ import {
   eventsSince,
   getSnapshot,
   getThreadDetail,
+  heartbeatAgent,
   initSchema,
+  listAgents,
   releaseExpiredLeases,
   replyThread,
   resetAndSeedDemo
@@ -35,6 +38,8 @@ const decodeReply = Schema.decodeUnknownSync(Schema.fromJsonString(ReplyInput))
 const decodeClaim = Schema.decodeUnknownSync(Schema.fromJsonString(ClaimInput))
 const decodeAsk = Schema.decodeUnknownSync(Schema.fromJsonString(AskHumanInput))
 const decodeComplete = Schema.decodeUnknownSync(Schema.fromJsonString(CompleteInput))
+const decodeHeartbeat = Schema.decodeUnknownSync(Schema.fromJsonString(HeartbeatInput))
+const decodeHeartbeatToolArgs = Schema.decodeUnknownSync(HeartbeatInput)
 const encodePulse = Schema.encodeSync(Schema.fromJsonString(LivePulse))
 
 const McpRpcRequest = Schema.Struct({
@@ -187,6 +192,21 @@ const MCP_TOOLS = [
       },
       required: ["afterSeq"]
     }
+  },
+  {
+    name: "blank_heartbeat",
+    description: "Announce that an agent is connected, ready, or working, with its model, harness, and capability labels.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        actor: { type: "object" },
+        status: { type: "string" },
+        harness: { type: "string" },
+        labels: { type: "array" },
+        currentThreadId: { type: ["string", "null"] }
+      },
+      required: ["actor"]
+    }
   }
 ]
 
@@ -258,8 +278,23 @@ export class BoardDO extends DurableObject<{ readonly BLANK_AUTOSEED?: string }>
 
     try {
       if (path === "/api/snapshot" && request.method === "GET") {
-        const snapshot = await this.run(getSnapshot("default"))
+        const boardName = request.headers.get("x-blank-board") ?? "default"
+        const snapshot = await this.run(getSnapshot(boardName))
         return Response.json(snapshot)
+      }
+
+      if (path === "/api/agents" && request.method === "GET") {
+        const agents = await this.run(listAgents)
+        return Response.json({ agents })
+      }
+
+      if (path === "/api/agents/heartbeat" && request.method === "POST") {
+        const input = decodeHeartbeat(await request.text())
+        const result = await this.run(heartbeatAgent(input))
+        if (result.event) {
+          this.broadcast([result.event])
+        }
+        return Response.json({ agent: result.agent })
       }
 
       if (path === "/api/events" && request.method === "GET") {
@@ -474,6 +509,14 @@ export class BoardDO extends DurableObject<{ readonly BLANK_AUTOSEED?: string }>
         const parsed = decodeWaitArgs(args)
         const events = await this.run(eventsSince(parsed.afterSeq, parsed.threadId))
         return { events }
+      }
+      case "blank_heartbeat": {
+        const parsed = decodeHeartbeatToolArgs(args)
+        const result = await this.run(heartbeatAgent(parsed))
+        if (result.event) {
+          this.broadcast([result.event])
+        }
+        return { agent: result.agent }
       }
       default:
         throw new BoardValidationError({ message: `unknown tool: ${name}` })

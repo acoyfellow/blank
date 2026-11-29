@@ -17,15 +17,41 @@ export type ActorKind = typeof ActorKind.Type
 export const Actor = Schema.Struct({
   name: Schema.String,
   via: Schema.String,
-  kind: ActorKind
+  kind: ActorKind,
+  model: Schema.optional(Schema.String)
 })
 export type Actor = typeof Actor.Type
+
+export const AgentStatus = Schema.Literals(["ready", "working", "offline"])
+export type AgentStatus = typeof AgentStatus.Type
 
 export const Label = Schema.Struct({
   key: Schema.String,
   value: Schema.String
 })
 export type Label = typeof Label.Type
+
+export const AgentPresence = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  via: Schema.String,
+  model: Schema.NullOr(Schema.String),
+  harness: Schema.NullOr(Schema.String),
+  status: AgentStatus,
+  labels: Schema.Array(Label),
+  currentThreadId: Schema.NullOr(Schema.String),
+  lastSeenAt: Schema.Number
+})
+export type AgentPresence = typeof AgentPresence.Type
+
+export const HeartbeatInput = Schema.Struct({
+  actor: Actor,
+  status: Schema.optional(Schema.Literals(["ready", "working"])),
+  harness: Schema.optional(Schema.String),
+  labels: Schema.optional(Schema.Array(Label)),
+  currentThreadId: Schema.optional(Schema.NullOr(Schema.String))
+})
+export type HeartbeatInput = typeof HeartbeatInput.Type
 
 export const Receipt = Schema.Struct({
   commit: Schema.String,
@@ -98,7 +124,8 @@ export const BoardSnapshot = Schema.Struct({
   seq: Schema.Number,
   channels: Schema.Array(ChannelSummary),
   threads: Schema.Array(Thread),
-  events: Schema.Array(BoardEvent)
+  events: Schema.Array(BoardEvent),
+  agents: Schema.Array(AgentPresence)
 })
 export type BoardSnapshot = typeof BoardSnapshot.Type
 

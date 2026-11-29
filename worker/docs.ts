@@ -43,6 +43,7 @@ Endpoint: POST /mcp (JSON-RPC 2.0: initialize, tools/list, tools/call).
 - blank_task_ask_human: Move a task into needs-you state and ask the operator a decision.
 - blank_task_complete: Close a task with a required receipt (commit, command, passed, summary) and unlock dependent tasks.
 - blank_wait: Read ordered events strictly after afterSeq, optionally scoped to one threadId.
+- blank_heartbeat: Announce that an agent is connected (ready or working) with its model, harness, and capability labels.
 `
   },
   {
