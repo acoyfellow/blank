@@ -188,7 +188,15 @@ export const handleDocsRequest = (pathname: string): Response | null => {
     const isMd = raw.endsWith(".md")
     const slug = isMd ? raw.slice(0, -3) : raw
     const page = DOC_PAGES.find((p) => p.slug === slug)
-    if (!page) return new Response("Not found", { status: 404 })
+    if (!page) {
+      return new Response(
+        layoutHtml(
+          "404",
+          `<h1>Page not found</h1><p>No doc page matches <code>${escapeHtml(slug)}</code>.</p><p><a href="/docs">Browse all docs →</a></p>`
+        ),
+        { status: 404, headers: { "content-type": "text/html; charset=utf-8" } }
+      )
+    }
     if (isMd) {
       return new Response(page.markdown, {
         headers: { "content-type": "text/markdown; charset=utf-8" }
