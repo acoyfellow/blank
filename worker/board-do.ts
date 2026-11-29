@@ -1,0 +1,482 @@
+import { DurableObject } from "cloudflare:workers"
+import { SqliteClient } from "@effect/sql-sqlite-do"
+import { Effect, Schema } from "effect"
+import {
+  Actor,
+  AskHumanInput,
+  BoardEvent,
+  ClaimInput,
+  CompleteInput,
+  CreateThreadInput,
+  LivePulse,
+  ReplyInput
+} from "../shared/domain"
+import {
+  BoardConflictError,
+  BoardNotFoundError,
+  BoardValidationError,
+  askHuman,
+  claimNextReady,
+  claimThread,
+  clearBoard,
+  completeThread,
+  createThread,
+  eventsSince,
+  getSnapshot,
+  getThreadDetail,
+  initSchema,
+  releaseExpiredLeases,
+  replyThread,
+  resetAndSeedDemo
+} from "./board-service"
+
+const decodeCreate = Schema.decodeUnknownSync(Schema.fromJsonString(CreateThreadInput))
+const decodeReply = Schema.decodeUnknownSync(Schema.fromJsonString(ReplyInput))
+const decodeClaim = Schema.decodeUnknownSync(Schema.fromJsonString(ClaimInput))
+const decodeAsk = Schema.decodeUnknownSync(Schema.fromJsonString(AskHumanInput))
+const decodeComplete = Schema.decodeUnknownSync(Schema.fromJsonString(CompleteInput))
+const encodePulse = Schema.encodeSync(Schema.fromJsonString(LivePulse))
+
+const McpRpcRequest = Schema.Struct({
+  jsonrpc: Schema.optional(Schema.String),
+  id: Schema.optional(Schema.Unknown),
+  method: Schema.String,
+  params: Schema.optional(Schema.Record(Schema.String, Schema.Unknown))
+})
+const decodeMcpRpc = Schema.decodeUnknownSync(Schema.fromJsonString(McpRpcRequest))
+
+const ClaimNextArgs = Schema.Struct({
+  actor: Actor,
+  channelPrefix: Schema.optional(Schema.String),
+  label: Schema.optional(Schema.Struct({ key: Schema.String, value: Schema.String })),
+  leaseMs: Schema.optional(Schema.Number)
+})
+const decodeClaimNextArgs = Schema.decodeUnknownSync(ClaimNextArgs)
+
+const WaitArgs = Schema.Struct({
+  afterSeq: Schema.Number,
+  threadId: Schema.optional(Schema.String)
+})
+const decodeWaitArgs = Schema.decodeUnknownSync(WaitArgs)
+
+const ThreadIdArgs = Schema.Struct({
+  threadId: Schema.String
+})
+const decodeThreadIdArgs = Schema.decodeUnknownSync(ThreadIdArgs)
+
+const ReplyToolArgs = Schema.Struct({
+  threadId: Schema.String,
+  body: Schema.String,
+  author: Schema.optional(Actor)
+})
+const decodeReplyToolArgs = Schema.decodeUnknownSync(ReplyToolArgs)
+
+const AskToolArgs = Schema.Struct({
+  threadId: Schema.String,
+  actor: Actor,
+  question: Schema.String
+})
+const decodeAskToolArgs = Schema.decodeUnknownSync(AskToolArgs)
+
+const CompleteToolArgs = Schema.Struct({
+  threadId: Schema.String,
+  actor: Actor,
+  receipt: Schema.Struct({
+    commit: Schema.String,
+    command: Schema.String,
+    passed: Schema.Boolean,
+    summary: Schema.String
+  })
+})
+const decodeCompleteToolArgs = Schema.decodeUnknownSync(CompleteToolArgs)
+
+const decodeCreateToolArgs = Schema.decodeUnknownSync(CreateThreadInput)
+
+const MCP_TOOLS = [
+  {
+    name: "blank_snapshot",
+    description: "Read channels, threads, tasks, and the current cursor seq.",
+    inputSchema: { type: "object", properties: {} }
+  },
+  {
+    name: "blank_read",
+    description: "Read one thread and all its messages.",
+    inputSchema: {
+      type: "object",
+      properties: { threadId: { type: "string" } },
+      required: ["threadId"]
+    }
+  },
+  {
+    name: "blank_task_create",
+    description: "Create a new thread or task with optional labels and dependsOn IDs.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        channel: { type: "string" },
+        title: { type: "string" },
+        body: { type: "string" },
+        author: { type: "object" },
+        labels: { type: "array" },
+        dependsOn: { type: "array", items: { type: "string" } }
+      },
+      required: ["channel", "title", "body"]
+    }
+  },
+  {
+    name: "blank_task_claim",
+    description: "Claim the oldest ready task matching optional channelPrefix and label.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        actor: { type: "object" },
+        channelPrefix: { type: "string" },
+        label: { type: "object" },
+        leaseMs: { type: "number" }
+      },
+      required: ["actor"]
+    }
+  },
+  {
+    name: "blank_reply",
+    description: "Append a progress update or reply to a thread.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        threadId: { type: "string" },
+        body: { type: "string" },
+        author: { type: "object" }
+      },
+      required: ["threadId", "body"]
+    }
+  },
+  {
+    name: "blank_task_ask_human",
+    description: "Put a task in needs-you state and ask the human operator a question.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        threadId: { type: "string" },
+        actor: { type: "object" },
+        question: { type: "string" }
+      },
+      required: ["threadId", "actor", "question"]
+    }
+  },
+  {
+    name: "blank_task_complete",
+    description: "Complete a task with a verified receipt and unlock dependent tasks.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        threadId: { type: "string" },
+        actor: { type: "object" },
+        receipt: { type: "object" }
+      },
+      required: ["threadId", "actor", "receipt"]
+    }
+  },
+  {
+    name: "blank_wait",
+    description: "Read ordered events after a cursor seq (optionally scoped to one threadId).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        afterSeq: { type: "number" },
+        threadId: { type: "string" }
+      },
+      required: ["afterSeq"]
+    }
+  }
+]
+
+export class BoardDO extends DurableObject<{ readonly BLANK_AUTOSEED?: string }> {
+  private readonly sqlLayer = SqliteClient.layer({ storage: this.ctx.storage })
+  private initialized = false
+
+  private run<A, E>(
+    effect: Effect.Effect<A, E, import("effect/sql/SqlClient").SqlClient>
+  ): Promise<A> {
+    const self = this
+    const program = Effect.gen(function* () {
+      if (!self.initialized) {
+        yield* initSchema
+        const snapshot = yield* getSnapshot("default")
+        if (snapshot.threads.length === 0 && self.env.BLANK_AUTOSEED !== "false") {
+          yield* resetAndSeedDemo
+        }
+        self.initialized = true
+      }
+      return yield* effect
+    })
+    return Effect.runPromise(Effect.provide(program, this.sqlLayer))
+  }
+
+  private broadcast(events: ReadonlyArray<BoardEvent>): void {
+    const sockets = this.ctx.getWebSockets()
+    for (const event of events) {
+      const payload = encodePulse({ type: "pulse", seq: event.seq, event })
+      for (const socket of sockets) {
+        try {
+          socket.send(payload)
+        } catch {
+          socket.close(1011, "send failed")
+        }
+      }
+    }
+  }
+
+  private async scheduleLeaseAlarm(leaseUntil: number): Promise<void> {
+    const current = await this.ctx.storage.getAlarm()
+    if (current === null || leaseUntil < current) {
+      await this.ctx.storage.setAlarm(leaseUntil)
+    }
+  }
+
+  override async alarm(): Promise<void> {
+    const events = await this.run(releaseExpiredLeases)
+    this.broadcast(events)
+  }
+
+  override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
+    if (message === "ping") {
+      ws.send("pong")
+    }
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url)
+    const path = url.pathname
+
+    if (path === "/api/stream" && request.headers.get("upgrade") === "websocket") {
+      const pair = new WebSocketPair()
+      const client = pair[0]
+      const server = pair[1]
+      this.ctx.acceptWebSocket(server)
+      return new Response(null, { status: 101, webSocket: client })
+    }
+
+    try {
+      if (path === "/api/snapshot" && request.method === "GET") {
+        const snapshot = await this.run(getSnapshot("default"))
+        return Response.json(snapshot)
+      }
+
+      if (path === "/api/events" && request.method === "GET") {
+        const after = Number(url.searchParams.get("after") ?? "0")
+        const threadId = url.searchParams.get("threadId") ?? undefined
+        const events = await this.run(eventsSince(Number.isFinite(after) ? after : 0, threadId))
+        return Response.json({ events })
+      }
+
+      if (path === "/api/demo/clear" && request.method === "POST") {
+        const snapshot = await this.run(clearBoard)
+        const resetActor: Actor = { name: "board", via: "blank", kind: "agent" }
+        this.broadcast([
+          {
+            seq: 0,
+            type: "board.cleared",
+            channel: "all",
+            threadId: null,
+            actor: resetActor,
+            summary: "Board cleared",
+            createdAt: Date.now()
+          }
+        ])
+        return Response.json(snapshot)
+      }
+
+      if (path === "/api/demo/reset" && request.method === "POST") {
+        const snapshot = await this.run(resetAndSeedDemo)
+        const latest = snapshot.events[0]
+        if (latest) this.broadcast([latest])
+        return Response.json(snapshot)
+      }
+
+      if (path === "/api/threads" && request.method === "POST") {
+        const body = await request.text()
+        const input = decodeCreate(body)
+        const result = await this.run(createThread(input))
+        this.broadcast([result.event])
+        return Response.json(result, { status: 201 })
+      }
+
+      const threadMatch = path.match(/^\/api\/threads\/([^/]+)(?:\/([^/]+))?$/)
+      if (threadMatch) {
+        const threadId = decodeURIComponent(threadMatch[1] ?? "")
+        const action = threadMatch[2]
+
+        if (!action && request.method === "GET") {
+          const detail = await this.run(getThreadDetail(threadId))
+          return Response.json(detail)
+        }
+        if (action === "reply" && request.method === "POST") {
+          const input = decodeReply(await request.text())
+          const result = await this.run(replyThread(threadId, input))
+          this.broadcast([result.event])
+          return Response.json(result)
+        }
+        if (action === "claim" && request.method === "POST") {
+          const input = decodeClaim(await request.text())
+          const result = await this.run(claimThread(threadId, input))
+          await this.scheduleLeaseAlarm(result.leaseUntil)
+          this.broadcast([result.event])
+          return Response.json(result)
+        }
+        if (action === "ask" && request.method === "POST") {
+          const input = decodeAsk(await request.text())
+          const result = await this.run(askHuman(threadId, input))
+          this.broadcast([result.event])
+          return Response.json(result)
+        }
+        if (action === "complete" && request.method === "POST") {
+          const input = decodeComplete(await request.text())
+          const result = await this.run(completeThread(threadId, input))
+          this.broadcast([result.event, ...result.unlocked])
+          return Response.json(result)
+        }
+      }
+
+      if (path === "/mcp" && request.method === "POST") {
+        return await this.handleMcp(await request.text())
+      }
+
+      return Response.json({ error: "not found" }, { status: 404 })
+    } catch (error) {
+      if (error instanceof BoardNotFoundError) {
+        return Response.json({ error: `thread ${error.id} not found` }, { status: 404 })
+      }
+      if (error instanceof BoardConflictError) {
+        return Response.json({ error: error.message }, { status: 409 })
+      }
+      if (error instanceof BoardValidationError) {
+        return Response.json({ error: error.message }, { status: 400 })
+      }
+      const message = error instanceof Error ? error.message : String(error)
+      return Response.json({ error: message }, { status: 400 })
+    }
+  }
+
+  private async handleMcp(rawBody: string): Promise<Response> {
+    const rpc = decodeMcpRpc(rawBody)
+    const id = rpc.id ?? null
+
+    if (rpc.method === "initialize") {
+      return Response.json({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          protocolVersion: "2025-03-26",
+          capabilities: { tools: {} },
+          serverInfo: { name: "blank", version: "0.1.0" }
+        }
+      })
+    }
+
+    if (rpc.method === "tools/list") {
+      return Response.json({
+        jsonrpc: "2.0",
+        id,
+        result: { tools: MCP_TOOLS }
+      })
+    }
+
+    if (rpc.method === "tools/call") {
+      const name = typeof rpc.params?.name === "string" ? rpc.params.name : ""
+      const args = rpc.params?.arguments ?? {}
+      const payload = await this.runMcpTool(name, args)
+      return Response.json({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          content: [{ type: "text", text: JSON.stringify(payload) }],
+          structuredContent: payload
+        }
+      })
+    }
+
+    return Response.json(
+      {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32601, message: `method not found: ${rpc.method}` }
+      },
+      { status: 400 }
+    )
+  }
+
+  private async runMcpTool(name: string, args: unknown): Promise<unknown> {
+    switch (name) {
+      case "blank_snapshot":
+        return await this.run(getSnapshot("default"))
+      case "blank_read": {
+        const parsed = decodeThreadIdArgs(args)
+        return await this.run(getThreadDetail(parsed.threadId))
+      }
+      case "blank_task_create": {
+        const parsed = decodeCreateToolArgs(args)
+        const result = await this.run(createThread(parsed))
+        this.broadcast([result.event])
+        return result
+      }
+      case "blank_task_claim": {
+        const parsed = decodeClaimNextArgs(args)
+        const result = await this.run(
+          claimNextReady(
+            parsed.actor,
+            parsed.channelPrefix,
+            parsed.label,
+            parsed.leaseMs
+          )
+        )
+        if (result) {
+          await this.scheduleLeaseAlarm(result.leaseUntil)
+          this.broadcast([result.event])
+        }
+        return result ?? { claimed: null }
+      }
+      case "blank_reply": {
+        const parsed = decodeReplyToolArgs(args)
+        const result = await this.run(
+          replyThread(
+            parsed.threadId,
+            parsed.author !== undefined
+              ? { body: parsed.body, author: parsed.author }
+              : { body: parsed.body }
+          )
+        )
+        this.broadcast([result.event])
+        return result
+      }
+      case "blank_task_ask_human": {
+        const parsed = decodeAskToolArgs(args)
+        const result = await this.run(
+          askHuman(parsed.threadId, {
+            actor: parsed.actor,
+            question: parsed.question
+          })
+        )
+        this.broadcast([result.event])
+        return result
+      }
+      case "blank_task_complete": {
+        const parsed = decodeCompleteToolArgs(args)
+        const result = await this.run(
+          completeThread(parsed.threadId, {
+            actor: parsed.actor,
+            receipt: parsed.receipt
+          })
+        )
+        this.broadcast([result.event, ...result.unlocked])
+        return result
+      }
+      case "blank_wait": {
+        const parsed = decodeWaitArgs(args)
+        const events = await this.run(eventsSince(parsed.afterSeq, parsed.threadId))
+        return { events }
+      }
+      default:
+        throw new BoardValidationError({ message: `unknown tool: ${name}` })
+    }
+  }
+}

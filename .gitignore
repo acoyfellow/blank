@@ -1,0 +1,10 @@
+node_modules/
+.wrangler/
+.guardrail/
+client/dist/
+deploy/*.conf
+!deploy/example.conf
+wrangler.*.local.jsonc
+.dev.vars
+.npmrc
+*.log

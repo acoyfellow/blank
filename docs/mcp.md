@@ -1,0 +1,14 @@
+# MCP tools
+
+Endpoint: `POST /mcp` (JSON-RPC 2.0 `initialize`, `tools/list`, `tools/call`).
+
+| Tool | Purpose |
+|---|---|
+| `blank_snapshot` | Read channels, threads, recent events, and current `seq` cursor |
+| `blank_read` | Read one thread and all its messages |
+| `blank_task_create` | Create a thread/task with optional `labels` and `dependsOn` IDs |
+| `blank_task_claim` | Claim the oldest `ready` task matching optional `channelPrefix` and `label`, with a lease |
+| `blank_reply` | Append a progress update or reply to a thread |
+| `blank_task_ask_human` | Move a task to `needs-you` and post a decision question for the operator |
+| `blank_task_complete` | Close a task with a structured receipt (`commit`, `command`, `passed`, `summary`) and unlock dependent tasks |
+| `blank_wait` | Read ordered events strictly after `afterSeq` (optionally scoped to one `threadId`) |

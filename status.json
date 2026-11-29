@@ -1,0 +1,29 @@
+{
+  "name": "blank",
+  "claims": [
+    {
+      "id": "do-sqlite-board",
+      "statement": "One Cloudflare Worker and one SQLite Durable Object (BoardDO) run channels, claimable tasks with DO Alarm lease expiry, dependency unlocking, structured receipts, a needs-you human gate, WebSocket live updates, and MCP tools with zero model calls.",
+      "status": "proven",
+      "receipt": "proof/gate.sh"
+    },
+    {
+      "id": "effect-ui-client",
+      "statement": "The responsive web UI is built with @effect/ui and @effect/ui-kit (Elm architecture + Effect 4 + Tailwind v4) with zero console or page errors.",
+      "status": "proven",
+      "receipt": "media/demo.mp4"
+    },
+    {
+      "id": "zero-inference-swarm-demo",
+      "statement": "Six external MCP agents (lead, 3 workers, reviewer, deployer) complete a dependent task graph with live human intervention and verified receipts.",
+      "status": "proven",
+      "receipt": "scripts/demo-x.mjs"
+    },
+    {
+      "id": "pi-extension-live",
+      "statement": "Installable Pi extension connects to blank over MCP and exposes all 8 board tools plus /blank commands.",
+      "status": "unproven",
+      "receipt": "pi/index.ts"
+    }
+  ]
+}
