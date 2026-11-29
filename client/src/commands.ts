@@ -519,10 +519,10 @@ const runBrowserSwarm = async () => {
     let cursor = asked.event.seq
     const deadline = Date.now() + 90_000
     while (Date.now() < deadline) {
-      await pause(500)
       const waited = (await callMcp("blank_wait", {
         afterSeq: cursor,
-        threadId: id
+        threadId: id,
+        waitSeconds: 20
       })) as { events?: Array<{ seq: number; type: string }> }
       for (const ev of waited.events ?? []) {
         cursor = Math.max(cursor, ev.seq)

@@ -10,7 +10,8 @@ import {
   CreateThreadInput,
   HeartbeatInput,
   LivePulse,
-  ReplyInput
+  ReplyInput,
+  Thread
 } from "../shared/domain"
 import {
   BoardConflictError,
@@ -32,6 +33,7 @@ import {
   replyThread,
   resetAndSeedDemo
 } from "./board-service"
+import { buildNeedsYouPayload, sendNeedsYouWebhook } from "./webhook"
 
 const decodeCreate = Schema.decodeUnknownSync(Schema.fromJsonString(CreateThreadInput))
 const decodeReply = Schema.decodeUnknownSync(Schema.fromJsonString(ReplyInput))
@@ -60,9 +62,42 @@ const decodeClaimNextArgs = Schema.decodeUnknownSync(ClaimNextArgs)
 
 const WaitArgs = Schema.Struct({
   afterSeq: Schema.Number,
-  threadId: Schema.optional(Schema.String)
+  threadId: Schema.optional(Schema.String),
+  mention: Schema.optional(Schema.String),
+  waitSeconds: Schema.optional(Schema.Number)
 })
 const decodeWaitArgs = Schema.decodeUnknownSync(WaitArgs)
+
+const MAX_WAIT_SECONDS = 25
+
+interface EventWaiter {
+  readonly afterSeq: number
+  readonly threadId: string | undefined
+  readonly mention: string | undefined
+  readonly resolve: (events: ReadonlyArray<BoardEvent>) => void
+  readonly timer: ReturnType<typeof setTimeout>
+}
+
+const matchesEventFilter = (
+  event: BoardEvent,
+  afterSeq: number,
+  threadId: string | undefined,
+  mention: string | undefined
+): boolean => {
+  if (event.seq <= afterSeq) return false
+  if (threadId && event.threadId !== threadId) return false
+  if (mention) {
+    const clean = mention.trim().replace(/^@+/, "").toLowerCase()
+    if (clean.length > 0) {
+      const summary = event.summary.toLowerCase()
+      const actorName = event.actor.name.toLowerCase()
+      if (!summary.includes(`@${clean}`) && !summary.includes(clean) && actorName !== clean) {
+        return false
+      }
+    }
+  }
+  return true
+}
 
 const ThreadIdArgs = Schema.Struct({
   threadId: Schema.String
@@ -183,12 +218,14 @@ const MCP_TOOLS = [
   },
   {
     name: "blank_wait",
-    description: "Read ordered events after a cursor seq (optionally scoped to one threadId).",
+    description: "Wait for ordered events after a cursor seq. Pass waitSeconds (up to 25) for server-side long-poll, plus optional threadId or mention filter.",
     inputSchema: {
       type: "object",
       properties: {
         afterSeq: { type: "number" },
-        threadId: { type: "string" }
+        threadId: { type: "string" },
+        mention: { type: "string" },
+        waitSeconds: { type: "number" }
       },
       required: ["afterSeq"]
     }
@@ -210,8 +247,15 @@ const MCP_TOOLS = [
   }
 ]
 
-export class BoardDO extends DurableObject<{ readonly BLANK_AUTOSEED?: string }> {
+export interface BoardDOEnv {
+  readonly BLANK_AUTOSEED?: string
+  readonly NEEDS_YOU_WEBHOOK_URL?: string
+  readonly NEEDS_YOU_WEBHOOK_TOKEN?: string
+}
+
+export class BoardDO extends DurableObject<BoardDOEnv> {
   private readonly sqlLayer = SqliteClient.layer({ storage: this.ctx.storage })
+  private readonly waiters = new Set<EventWaiter>()
   private initialized = false
 
   private run<A, E>(
@@ -232,7 +276,67 @@ export class BoardDO extends DurableObject<{ readonly BLANK_AUTOSEED?: string }>
     return Effect.runPromise(Effect.provide(program, this.sqlLayer))
   }
 
+  private notifyWaiters(events: ReadonlyArray<BoardEvent>): void {
+    if (events.length === 0 || this.waiters.size === 0) return
+    for (const waiter of [...this.waiters]) {
+      const matched = events.filter((ev) =>
+        matchesEventFilter(ev, waiter.afterSeq, waiter.threadId, waiter.mention)
+      )
+      if (matched.length > 0) {
+        clearTimeout(waiter.timer)
+        this.waiters.delete(waiter)
+        waiter.resolve(matched)
+      }
+    }
+  }
+
+  private async waitForEvents(
+    afterSeq: number,
+    threadId: string | undefined,
+    mention: string | undefined,
+    waitSeconds: number | undefined
+  ): Promise<ReadonlyArray<BoardEvent>> {
+    const existing = await this.run(eventsSince(afterSeq, threadId))
+    const filtered = existing.filter((ev) =>
+      matchesEventFilter(ev, afterSeq, threadId, mention)
+    )
+    const clampedSec =
+      waitSeconds !== undefined && Number.isFinite(waitSeconds)
+        ? Math.max(0, Math.min(waitSeconds, MAX_WAIT_SECONDS))
+        : 0
+    if (filtered.length > 0 || clampedSec <= 0) {
+      return filtered
+    }
+    return await new Promise<ReadonlyArray<BoardEvent>>((resolve) => {
+      const waiter: EventWaiter = {
+        afterSeq,
+        threadId,
+        mention,
+        resolve,
+        timer: setTimeout(() => {
+          this.waiters.delete(waiter)
+          resolve([])
+        }, Math.round(clampedSec * 1000))
+      }
+      this.waiters.add(waiter)
+    })
+  }
+
+  private dispatchNeedsYouWebhook(
+    boardName: string,
+    thread: Thread,
+    event: BoardEvent
+  ): void {
+    const url = this.env.NEEDS_YOU_WEBHOOK_URL?.trim()
+    if (!url) return
+    const payload = buildNeedsYouPayload(boardName, thread, event)
+    this.ctx.waitUntil(
+      sendNeedsYouWebhook(url, this.env.NEEDS_YOU_WEBHOOK_TOKEN, payload)
+    )
+  }
+
   private broadcast(events: ReadonlyArray<BoardEvent>): void {
+    this.notifyWaiters(events)
     const sockets = this.ctx.getWebSockets()
     for (const event of events) {
       const payload = encodePulse({ type: "pulse", seq: event.seq, event })
@@ -300,7 +404,15 @@ export class BoardDO extends DurableObject<{ readonly BLANK_AUTOSEED?: string }>
       if (path === "/api/events" && request.method === "GET") {
         const after = Number(url.searchParams.get("after") ?? "0")
         const threadId = url.searchParams.get("threadId") ?? undefined
-        const events = await this.run(eventsSince(Number.isFinite(after) ? after : 0, threadId))
+        const mention = url.searchParams.get("mention") ?? undefined
+        const waitParam = url.searchParams.get("wait")
+        const waitSeconds = waitParam !== null ? Number(waitParam) : undefined
+        const events = await this.waitForEvents(
+          Number.isFinite(after) ? after : 0,
+          threadId,
+          mention,
+          waitSeconds
+        )
         return Response.json({ events })
       }
 
@@ -361,7 +473,9 @@ export class BoardDO extends DurableObject<{ readonly BLANK_AUTOSEED?: string }>
         if (action === "ask" && request.method === "POST") {
           const input = decodeAsk(await request.text())
           const result = await this.run(askHuman(threadId, input))
+          const boardName = request.headers.get("x-blank-board") ?? "default"
           this.broadcast([result.event])
+          this.dispatchNeedsYouWebhook(boardName, result.thread, result.event)
           return Response.json(result)
         }
         if (action === "complete" && request.method === "POST") {
@@ -373,7 +487,8 @@ export class BoardDO extends DurableObject<{ readonly BLANK_AUTOSEED?: string }>
       }
 
       if (path === "/mcp" && request.method === "POST") {
-        return await this.handleMcp(await request.text())
+        const boardName = request.headers.get("x-blank-board") ?? "default"
+        return await this.handleMcp(await request.text(), boardName)
       }
 
       return Response.json({ error: "not found" }, { status: 404 })
@@ -392,7 +507,7 @@ export class BoardDO extends DurableObject<{ readonly BLANK_AUTOSEED?: string }>
     }
   }
 
-  private async handleMcp(rawBody: string): Promise<Response> {
+  private async handleMcp(rawBody: string, boardName: string): Promise<Response> {
     const rpc = decodeMcpRpc(rawBody)
     const id = rpc.id ?? null
 
@@ -419,7 +534,7 @@ export class BoardDO extends DurableObject<{ readonly BLANK_AUTOSEED?: string }>
     if (rpc.method === "tools/call") {
       const name = typeof rpc.params?.name === "string" ? rpc.params.name : ""
       const args = rpc.params?.arguments ?? {}
-      const payload = await this.runMcpTool(name, args)
+      const payload = await this.runMcpTool(name, args, boardName)
       return Response.json({
         jsonrpc: "2.0",
         id,
@@ -440,10 +555,14 @@ export class BoardDO extends DurableObject<{ readonly BLANK_AUTOSEED?: string }>
     )
   }
 
-  private async runMcpTool(name: string, args: unknown): Promise<unknown> {
+  private async runMcpTool(
+    name: string,
+    args: unknown,
+    boardName: string
+  ): Promise<unknown> {
     switch (name) {
       case "blank_snapshot":
-        return await this.run(getSnapshot("default"))
+        return await this.run(getSnapshot(boardName))
       case "blank_read": {
         const parsed = decodeThreadIdArgs(args)
         return await this.run(getThreadDetail(parsed.threadId))
@@ -492,6 +611,7 @@ export class BoardDO extends DurableObject<{ readonly BLANK_AUTOSEED?: string }>
           })
         )
         this.broadcast([result.event])
+        this.dispatchNeedsYouWebhook(boardName, result.thread, result.event)
         return result
       }
       case "blank_task_complete": {
@@ -507,7 +627,12 @@ export class BoardDO extends DurableObject<{ readonly BLANK_AUTOSEED?: string }>
       }
       case "blank_wait": {
         const parsed = decodeWaitArgs(args)
-        const events = await this.run(eventsSince(parsed.afterSeq, parsed.threadId))
+        const events = await this.waitForEvents(
+          parsed.afterSeq,
+          parsed.threadId,
+          parsed.mention,
+          parsed.waitSeconds
+        )
         return { events }
       }
       case "blank_heartbeat": {

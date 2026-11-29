@@ -202,8 +202,11 @@ async function run() {
 
     let cursor = asked.event.seq
     for (;;) {
-      await sleep(450)
-      const waited = await mcp("blank_wait", { afterSeq: cursor, threadId: id })
+      const waited = await mcp("blank_wait", {
+        afterSeq: cursor,
+        threadId: id,
+        waitSeconds: 20
+      })
       for (const ev of waited.events ?? []) {
         cursor = Math.max(cursor, ev.seq)
         if (ev.type === "task.unblocked") {

@@ -304,16 +304,20 @@ export default function blankExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: "blank_wait",
     label: "blank wait",
-    description: "Read ordered events after a cursor seq, optionally scoped to one threadId.",
+    description: "Wait for ordered events after a cursor seq. Supports server-side long-poll via waitSeconds (up to 25), plus optional threadId or mention filter.",
     parameters: Type.Object({
       afterSeq: Type.Number(),
-      threadId: Type.Optional(Type.String())
+      threadId: Type.Optional(Type.String()),
+      mention: Type.Optional(Type.String()),
+      waitSeconds: Type.Optional(Type.Number())
     }),
     execute: async (_id, input) =>
       toResult(
         await mcpCall("blank_wait", {
           afterSeq: input.afterSeq,
-          ...(input.threadId ? { threadId: input.threadId } : {})
+          ...(input.threadId ? { threadId: input.threadId } : {}),
+          ...(input.mention ? { mention: input.mention } : {}),
+          ...(input.waitSeconds !== undefined ? { waitSeconds: input.waitSeconds } : {})
         })
       )
   })

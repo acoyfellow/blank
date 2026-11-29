@@ -11,6 +11,8 @@ export interface Env {
   readonly ACCESS_TEAM_DOMAIN?: string
   readonly ACCESS_AUD?: string
   readonly BLANK_AUTOSEED?: string
+  readonly NEEDS_YOU_WEBHOOK_URL?: string
+  readonly NEEDS_YOU_WEBHOOK_TOKEN?: string
 }
 
 const VALID_BOARD_RE = /^[a-zA-Z0-9_-]{1,48}$/

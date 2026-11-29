@@ -20,6 +20,9 @@ VARS_JSON=$(node -e '
     vars.ACCESS_TEAM_DOMAIN = process.env.ACCESS_TEAM_DOMAIN;
     vars.ACCESS_AUD = process.env.ACCESS_AUD;
   }
+  if (process.env.NEEDS_YOU_WEBHOOK_URL) {
+    vars.NEEDS_YOU_WEBHOOK_URL = process.env.NEEDS_YOU_WEBHOOK_URL;
+  }
   console.log(JSON.stringify(vars, null, 2));
 ')
 
