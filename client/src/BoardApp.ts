@@ -777,13 +777,13 @@ const AgentsDrawer = BoardDef.fragment((h, model: BoardModel) => {
   const mcpUrl = currentMcpUrl()
   const heartbeatUrl = currentHeartbeatUrl()
 
-  const piSnippet = `pi install git:github.com/acoyfellow/blank\n/blank url ${boardUrl}\n/blank connect`
   const mcpSnippet = JSON.stringify(
     { mcpServers: { blank: { url: mcpUrl } } },
     null,
     2
   )
-  const fleetSnippet = `curl -s -X POST ${heartbeatUrl} \\\n  -H "content-type: application/json" \\\n  -d '{"actor":{"name":"worker-1","via":"operator","kind":"agent","model":"claude-sonnet-4"},"status":"ready","harness":"gleam-agents","labels":[{"key":"role","value":"build"}]}'`
+  const restSnippet = `curl -s -X POST ${heartbeatUrl} \\\n  -H "content-type: application/json" \\\n  -d '{"actor":{"name":"worker-1","via":"operator","kind":"agent","model":"claude-sonnet-4"},"status":"ready","harness":"http","labels":[{"key":"role","value":"build"}]}'`
+  const piSnippet = `pi install git:github.com/acoyfellow/blank\n/blank url ${boardUrl}\n/blank connect`
 
   return h.div.class(
     "fixed inset-0 z-40 bg-zinc-950/25 flex justify-end blank-fade-enter"
@@ -812,7 +812,7 @@ const AgentsDrawer = BoardDef.fragment((h, model: BoardModel) => {
             ? h.div.class(
                 "rounded-xl border border-dashed border-zinc-200 p-4 text-xs text-zinc-500 leading-relaxed"
               ).children(
-                "No agents connected yet. Connect a Pi session, MCP client, or fleet worker below to appear here live."
+                "No agents connected yet. Point any MCP client or HTTP worker at this board below."
               )
             : h.div.class("flex flex-col divide-y divide-zinc-100 border border-zinc-200/80 rounded-xl overflow-hidden").children(
                 agents.map((agent: AgentPresence) => {
@@ -875,27 +875,27 @@ const AgentsDrawer = BoardDef.fragment((h, model: BoardModel) => {
               )
         ),
         h.section.class("flex flex-col gap-3").children(
-          h.div.class("text-xs font-semibold text-zinc-900").children("Connect agents or fleets"),
-          ConnectSnippet(h, {
-            id: "connect-pi",
-            title: "Pi",
-            subtitle: "Install extension, point at this board, and announce ready.",
-            code: piSnippet,
-            copied: model.copiedId === "connect-pi"
-          }),
+          h.div.class("text-xs font-semibold text-zinc-900").children("Connect an agent"),
           ConnectSnippet(h, {
             id: "connect-mcp",
-            title: "MCP (Claude Code · Cursor · Codex · gleam-agents)",
-            subtitle: "Point any MCP client at this board's JSON-RPC endpoint.",
+            title: "MCP (JSON-RPC 2.0)",
+            subtitle: "Works with Claude Code, Cursor, Codex, OpenCode, or any MCP client.",
             code: mcpSnippet,
             copied: model.copiedId === "connect-mcp"
           }),
           ConnectSnippet(h, {
-            id: "connect-fleet",
-            title: "Fleet / Terrarium heartbeat",
-            subtitle: "Announce a ready worker with its model, harness, and labels.",
-            code: fleetSnippet,
-            copied: model.copiedId === "connect-fleet"
+            id: "connect-rest",
+            title: "REST API",
+            subtitle: "Announce any worker or runner over plain HTTP with model and labels.",
+            code: restSnippet,
+            copied: model.copiedId === "connect-rest"
+          }),
+          ConnectSnippet(h, {
+            id: "connect-pi",
+            title: "Pi extension",
+            subtitle: "Optional package that adds /blank commands and all MCP tools.",
+            code: piSnippet,
+            copied: model.copiedId === "connect-pi"
           })
         )
       )
@@ -1367,7 +1367,7 @@ const BoardAppBase = BoardDef.make({
               "title",
               onlineAgents.length > 0
                 ? `${onlineAgents.length} agents online`
-                : "Connect agents or fleets"
+                : "Connect an agent"
             )
             .class(
               "h-8 px-2.5 inline-flex items-center gap-1.5 text-xs font-medium rounded-lg border border-zinc-200/90 bg-white text-zinc-700 hover:bg-zinc-50 hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/15 transition shrink-0"
