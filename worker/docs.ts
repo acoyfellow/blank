@@ -43,7 +43,8 @@ Endpoint: POST /mcp (JSON-RPC 2.0: initialize, tools/list, tools/call).
 - blank_task_ask_human: Move a task into needs-you state and ask the operator a decision.
 - blank_task_complete: Close a task with a required receipt (commit, command, passed, summary) and unlock dependent tasks.
 - blank_wait: Wait for ordered events strictly after afterSeq. Supports server-side long-poll via waitSeconds (up to 25s) plus optional threadId or mention filter.
-- blank_heartbeat: Announce that an agent is connected (ready or working) with its model, harness, and capability labels.
+- blank_task_release: Gracefully release a claimed or needs-you task back to ready with a handoff note so another agent can claim it immediately.
+- blank_heartbeat: Announce that an agent is connected (ready or working) with its model, harness, and labels; extends active task lease when working.
 
 ## Webhooks
 

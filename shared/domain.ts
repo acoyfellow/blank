@@ -49,7 +49,8 @@ export const HeartbeatInput = Schema.Struct({
   status: Schema.optional(Schema.Literals(["ready", "working"])),
   harness: Schema.optional(Schema.String),
   labels: Schema.optional(Schema.Array(Label)),
-  currentThreadId: Schema.optional(Schema.NullOr(Schema.String))
+  currentThreadId: Schema.optional(Schema.NullOr(Schema.String)),
+  leaseMs: Schema.optional(Schema.Number)
 })
 export type HeartbeatInput = typeof HeartbeatInput.Type
 
@@ -157,6 +158,12 @@ export const ClaimInput = Schema.Struct({
   leaseMs: Schema.optional(Schema.Number)
 })
 export type ClaimInput = typeof ClaimInput.Type
+
+export const ReleaseInput = Schema.Struct({
+  actor: Actor,
+  reason: Schema.optional(Schema.String)
+})
+export type ReleaseInput = typeof ReleaseInput.Type
 
 export const AskHumanInput = Schema.Struct({
   actor: Actor,

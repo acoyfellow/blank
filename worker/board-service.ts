@@ -16,6 +16,7 @@ import {
   Message,
   MessageKind,
   Receipt,
+  ReleaseInput,
   ReplyInput,
   TaskState,
   Thread,
@@ -105,6 +106,11 @@ const AgentRow = Schema.Struct({
 const SeqRow = Schema.Struct({
   seq: Schema.NullOr(Schema.Number)
 })
+
+const NextLeaseRow = Schema.Struct({
+  next_at: Schema.NullOr(Schema.Number)
+})
+const decodeNextLeaseRows = Schema.decodeUnknownSync(Schema.Array(NextLeaseRow))
 
 const decodeThreadRows = Schema.decodeUnknownSync(Schema.Array(ThreadRow))
 const decodeMessageRows = Schema.decodeUnknownSync(Schema.Array(MessageRow))
@@ -295,6 +301,7 @@ const touchAgentPresence = (
 
 export const heartbeatAgent = (input: HeartbeatInput) =>
   Effect.gen(function* () {
+    const sql = yield* SqlClient
     const now = Date.now()
     const status = input.status ?? "ready"
     const res = yield* touchAgentPresence(
@@ -308,17 +315,43 @@ export const heartbeatAgent = (input: HeartbeatInput) =>
     if (!res) {
       return yield* new BoardValidationError({ message: "agent actor required" })
     }
+    let extendedLeaseUntil: number | null = null
+    const targetThreadId =
+      input.currentThreadId ?? res.agent.currentThreadId ?? null
+    if (status === "working" && targetThreadId) {
+      const rows = decodeThreadRows(
+        yield* sql`SELECT * FROM threads WHERE id = ${targetThreadId} LIMIT 1`
+      )
+      const row = rows[0]
+      if (row) {
+        const thread = toThread(row)
+        const sameOwner =
+          thread.assignee !== null &&
+          thread.assignee.name === input.actor.name &&
+          thread.assignee.via === input.actor.via
+        if (thread.state === "claimed" && sameOwner) {
+          const leaseMs =
+            input.leaseMs && input.leaseMs > 0 ? input.leaseMs : DEFAULT_LEASE_MS
+          extendedLeaseUntil = now + leaseMs
+          yield* sql`
+            UPDATE threads
+            SET lease_until = ${extendedLeaseUntil}, updated_at = ${now}
+            WHERE id = ${targetThreadId}
+          `
+        }
+      }
+    }
     const event = res.changed
       ? yield* appendEvent(
           "agent.heartbeat",
           "agents",
-          input.currentThreadId ?? null,
+          targetThreadId,
           input.actor,
           `${input.actor.name}${res.agent.model ? ` (${res.agent.model})` : ""} is ${status}`,
           now
         )
       : null
-    return { agent: res.agent, event }
+    return { agent: res.agent, event, extendedLeaseUntil }
   })
 
 export const listAgents = Effect.gen(function* () {
@@ -754,6 +787,58 @@ export const completeThread = (id: string, input: CompleteInput) =>
     const updated = yield* fetchThreadRow(id)
     return { thread: updated, event: completedEvent, unlocked }
   })
+
+export const releaseThread = (id: string, input: ReleaseInput) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient
+    const thread = yield* fetchThreadRow(id)
+    if (thread.state !== "claimed" && thread.state !== "needs-you") {
+      return yield* new BoardConflictError({
+        message: `cannot release thread in state ${thread.state}`
+      })
+    }
+    const now = Date.now()
+    const reason = input.reason?.trim() ?? ""
+    const note = reason
+      ? `Released task back to ready: ${reason}`
+      : "Released task back to ready for another agent."
+    const msgId = makeId("msg")
+
+    yield* sql`
+      INSERT INTO messages (id, thread_id, author_json, body, kind, created_at)
+      VALUES (${msgId}, ${id}, ${encodeActor(input.actor)}, ${note}, ${"system"}, ${now})
+    `
+    yield* sql`
+      UPDATE threads
+      SET state = ${"ready"},
+          assignee_json = ${null},
+          lease_until = ${null},
+          needs_you_reason = ${null},
+          message_count = message_count + 1,
+          last_line = ${oneLine(note)},
+          updated_at = ${now}
+      WHERE id = ${id}
+    `
+    yield* touchAgentPresence(input.actor, "ready", null, now)
+    const event = yield* appendEvent(
+      "task.released",
+      thread.channel,
+      id,
+      input.actor,
+      `${formatActor(input.actor)} released "${thread.title}" -> returned to ready`,
+      now
+    )
+    const updated = yield* fetchThreadRow(id)
+    return { thread: updated, event }
+  })
+
+export const nextLeaseExpiry = Effect.gen(function* () {
+  const sql = yield* SqlClient
+  const rows = decodeNextLeaseRows(
+    yield* sql`SELECT MIN(lease_until) AS next_at FROM threads WHERE state = ${"claimed"} AND lease_until IS NOT NULL`
+  )
+  return rows[0]?.next_at ?? null
+})
 
 export const releaseExpiredLeases = Effect.gen(function* () {
   const sql = yield* SqlClient

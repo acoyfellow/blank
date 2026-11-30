@@ -10,6 +10,7 @@ import {
   CreateThreadInput,
   HeartbeatInput,
   LivePulse,
+  ReleaseInput,
   ReplyInput,
   Thread
 } from "../shared/domain"
@@ -29,7 +30,9 @@ import {
   heartbeatAgent,
   initSchema,
   listAgents,
+  nextLeaseExpiry,
   releaseExpiredLeases,
+  releaseThread,
   replyThread,
   resetAndSeedDemo
 } from "./board-service"
@@ -38,6 +41,7 @@ import { buildNeedsYouPayload, sendNeedsYouWebhook } from "./webhook"
 const decodeCreate = Schema.decodeUnknownSync(Schema.fromJsonString(CreateThreadInput))
 const decodeReply = Schema.decodeUnknownSync(Schema.fromJsonString(ReplyInput))
 const decodeClaim = Schema.decodeUnknownSync(Schema.fromJsonString(ClaimInput))
+const decodeRelease = Schema.decodeUnknownSync(Schema.fromJsonString(ReleaseInput))
 const decodeAsk = Schema.decodeUnknownSync(Schema.fromJsonString(AskHumanInput))
 const decodeComplete = Schema.decodeUnknownSync(Schema.fromJsonString(CompleteInput))
 const decodeHeartbeat = Schema.decodeUnknownSync(Schema.fromJsonString(HeartbeatInput))
@@ -117,6 +121,13 @@ const AskToolArgs = Schema.Struct({
   question: Schema.String
 })
 const decodeAskToolArgs = Schema.decodeUnknownSync(AskToolArgs)
+
+const ReleaseToolArgs = Schema.Struct({
+  threadId: Schema.String,
+  actor: Actor,
+  reason: Schema.optional(Schema.String)
+})
+const decodeReleaseToolArgs = Schema.decodeUnknownSync(ReleaseToolArgs)
 
 const CompleteToolArgs = Schema.Struct({
   threadId: Schema.String,
@@ -231,8 +242,21 @@ const MCP_TOOLS = [
     }
   },
   {
+    name: "blank_task_release",
+    description: "Gracefully release a claimed or needs-you task back to ready so another agent can immediately pick it up.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        threadId: { type: "string" },
+        actor: { type: "object" },
+        reason: { type: "string" }
+      },
+      required: ["threadId", "actor"]
+    }
+  },
+  {
     name: "blank_heartbeat",
-    description: "Announce that an agent is connected, ready, or working, with its model, harness, and capability labels.",
+    description: "Announce that an agent is connected, ready, or working, with its model, harness, and labels. Renews active task lease when status is working.",
     inputSchema: {
       type: "object",
       properties: {
@@ -240,7 +264,8 @@ const MCP_TOOLS = [
         status: { type: "string" },
         harness: { type: "string" },
         labels: { type: "array" },
-        currentThreadId: { type: ["string", "null"] }
+        currentThreadId: { type: ["string", "null"] },
+        leaseMs: { type: "number" }
       },
       required: ["actor"]
     }
@@ -360,6 +385,10 @@ export class BoardDO extends DurableObject<BoardDOEnv> {
   override async alarm(): Promise<void> {
     const events = await this.run(releaseExpiredLeases)
     this.broadcast(events)
+    const nextExpiry = await this.run(nextLeaseExpiry)
+    if (nextExpiry !== null) {
+      await this.ctx.storage.setAlarm(nextExpiry)
+    }
   }
 
   override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
@@ -395,10 +424,16 @@ export class BoardDO extends DurableObject<BoardDOEnv> {
       if (path === "/api/agents/heartbeat" && request.method === "POST") {
         const input = decodeHeartbeat(await request.text())
         const result = await this.run(heartbeatAgent(input))
+        if (result.extendedLeaseUntil !== null) {
+          await this.scheduleLeaseAlarm(result.extendedLeaseUntil)
+        }
         if (result.event) {
           this.broadcast([result.event])
         }
-        return Response.json({ agent: result.agent })
+        return Response.json({
+          agent: result.agent,
+          extendedLeaseUntil: result.extendedLeaseUntil
+        })
       }
 
       if (path === "/api/events" && request.method === "GET") {
@@ -460,6 +495,9 @@ export class BoardDO extends DurableObject<BoardDOEnv> {
         if (action === "reply" && request.method === "POST") {
           const input = decodeReply(await request.text())
           const result = await this.run(replyThread(threadId, input))
+          if (result.thread.state === "claimed" && result.thread.leaseUntil !== null) {
+            await this.scheduleLeaseAlarm(result.thread.leaseUntil)
+          }
           this.broadcast([result.event])
           return Response.json(result)
         }
@@ -467,6 +505,12 @@ export class BoardDO extends DurableObject<BoardDOEnv> {
           const input = decodeClaim(await request.text())
           const result = await this.run(claimThread(threadId, input))
           await this.scheduleLeaseAlarm(result.leaseUntil)
+          this.broadcast([result.event])
+          return Response.json(result)
+        }
+        if (action === "release" && request.method === "POST") {
+          const input = decodeRelease(await request.text())
+          const result = await this.run(releaseThread(threadId, input))
           this.broadcast([result.event])
           return Response.json(result)
         }
@@ -599,6 +643,22 @@ export class BoardDO extends DurableObject<BoardDOEnv> {
               : { body: parsed.body }
           )
         )
+        if (result.thread.state === "claimed" && result.thread.leaseUntil !== null) {
+          await this.scheduleLeaseAlarm(result.thread.leaseUntil)
+        }
+        this.broadcast([result.event])
+        return result
+      }
+      case "blank_task_release": {
+        const parsed = decodeReleaseToolArgs(args)
+        const result = await this.run(
+          releaseThread(
+            parsed.threadId,
+            parsed.reason !== undefined
+              ? { actor: parsed.actor, reason: parsed.reason }
+              : { actor: parsed.actor }
+          )
+        )
         this.broadcast([result.event])
         return result
       }
@@ -638,10 +698,16 @@ export class BoardDO extends DurableObject<BoardDOEnv> {
       case "blank_heartbeat": {
         const parsed = decodeHeartbeatToolArgs(args)
         const result = await this.run(heartbeatAgent(parsed))
+        if (result.extendedLeaseUntil !== null) {
+          await this.scheduleLeaseAlarm(result.extendedLeaseUntil)
+        }
         if (result.event) {
           this.broadcast([result.event])
         }
-        return { agent: result.agent }
+        return {
+          agent: result.agent,
+          extendedLeaseUntil: result.extendedLeaseUntil
+        }
       }
       default:
         throw new BoardValidationError({ message: `unknown tool: ${name}` })

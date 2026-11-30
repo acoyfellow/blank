@@ -323,9 +323,28 @@ export default function blankExtension(pi: ExtensionAPI) {
   })
 
   pi.registerTool({
+    name: "blank_task_release",
+    label: "blank release",
+    description: "Gracefully release a claimed task back to ready so another agent can immediately pick it up.",
+    parameters: Type.Object({
+      threadId: Type.String(),
+      reason: Type.Optional(Type.String()),
+      as: Type.Optional(Type.String())
+    }),
+    execute: async (_id, input) =>
+      toResult(
+        await mcpCall("blank_task_release", {
+          threadId: input.threadId,
+          actor: currentActor(input.as),
+          ...(input.reason ? { reason: input.reason } : {})
+        })
+      )
+  })
+
+  pi.registerTool({
     name: "blank_heartbeat",
     label: "blank heartbeat",
-    description: "Announce that this agent is connected and ready or working, including its model and capability labels.",
+    description: "Announce that this agent is connected and ready or working, including its model and capability labels. Extends active task lease when working.",
     parameters: Type.Object({
       as: Type.Optional(Type.String()),
       status: Type.Optional(Type.Union([Type.Literal("ready"), Type.Literal("working")])),
@@ -333,7 +352,8 @@ export default function blankExtension(pi: ExtensionAPI) {
       labels: Type.Optional(
         Type.Array(Type.Object({ key: Type.String(), value: Type.String() }))
       ),
-      currentThreadId: Type.Optional(Type.String())
+      currentThreadId: Type.Optional(Type.String()),
+      leaseMs: Type.Optional(Type.Number())
     }),
     execute: async (_id, input) =>
       toResult(
@@ -342,7 +362,8 @@ export default function blankExtension(pi: ExtensionAPI) {
           status: input.status ?? "ready",
           harness: input.harness ?? "pi",
           ...(input.labels ? { labels: input.labels } : {}),
-          ...(input.currentThreadId ? { currentThreadId: input.currentThreadId } : {})
+          ...(input.currentThreadId ? { currentThreadId: input.currentThreadId } : {}),
+          ...(input.leaseMs !== undefined ? { leaseMs: input.leaseMs } : {})
         })
       )
   })
