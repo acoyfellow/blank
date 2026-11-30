@@ -811,7 +811,7 @@ export const releaseThread = (id: string, input: ReleaseInput) =>
     yield* sql`
       UPDATE threads
       SET state = ${"ready"},
-          assignee_json = ${null},
+          assignee_json = ${encodeNullableActor(null)},
           lease_until = ${null},
           needs_you_reason = ${null},
           message_count = message_count + 1,
