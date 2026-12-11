@@ -78,6 +78,10 @@ describe("board keys", () => {
     expect(parseKey("nope")).toBeNull()
   })
 
+  it("rejects a key with the wrong prefix", () => {
+    expect(parseKey("xyz.swarm.aaaaaaaaaaaa." + "a".repeat(48))).toBeNull()
+  })
+
   it("scopes worker and lead tools", () => {
     expect(toolAllowed(worker, "blank_task_create")).toBe(false)
     expect(toolAllowed(lead, "blank_task_create")).toBe(true)
