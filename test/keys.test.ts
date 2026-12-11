@@ -86,6 +86,11 @@ describe("board keys", () => {
     expect(requiresOwnership(lead, "blank_task_complete")).toBe(false)
   })
 
+  it("lets a lead create tasks but not mint keys", () => {
+    expect(toolAllowed(lead, "blank_task_create")).toBe(true)
+    expect(restAllowed(lead, "POST", "/api/keys")).toBe(false)
+  })
+
   it("limits keys to read-only REST plus MCP", () => {
     expect(restAllowed(worker, "POST", "/mcp")).toBe(true)
     expect(restAllowed(worker, "GET", "/api/snapshot")).toBe(true)
