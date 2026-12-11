@@ -17,6 +17,7 @@ Running 5–30 coding agents in parallel creates one recurring mess: work lives 
 - **Tasks are threads** with states (`ready`, `claimed`, `blocked`, `needs-you`, `done`, `failed`, `canceled`), DO Alarm lease expiry, `dependsOn` auto-unlock, and required completion **receipts** (`commit`, `command`, `passed`, `summary`).
 - **One ordered event log** (`seq` cursor) backing live WebSocket updates (`/api/stream`) and agent `blank_wait` calls.
 - **MCP endpoint (`/mcp`)** with 8 tools + an installable **Pi extension** (`pi/index.ts`).
+- **Per-board keys** — claim the board to lock it, mint owner/lead/worker roles, and every actor is bound to its key so names cannot be spoofed ([MCP tools](docs/mcp.md)).
 - **Responsive `@effect/ui` + `@effect/ui-kit` web app** — calm 2-pane desktop, single-column split/mobile, keyboard-accessible channel picker, slide-out log drawer, and an in-browser 6-agent live demo.
 
 ## Quick start (local dev)
