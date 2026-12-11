@@ -9,6 +9,9 @@ const STATE_DIR = join(homedir(), ".blank-swarm")
 const WORKTREE_ROOT = resolve(REPO, "..", "blank-swarm")
 const DEFAULT_HOST = process.env.BLANK_URL ?? "https://blank.customer0.dev"
 const DEFAULT_MODEL = process.env.SWARM_MODEL ?? "deepseek-v4.1-flash"
+const MODEL_PROVIDER = process.env.SWARM_PROVIDER ?? ""
+const PROVIDER_EXTENSION = process.env.SWARM_PROVIDER_EXTENSION ?? ""
+const PASSTHROUGH_ENV = ["PATH", "HOME", "USER", "SHELL", "TERM", "LANG", "TMPDIR", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"]
 const WORKER_TOOLS = "read,bash,edit,write,blank_*"
 
 const args = process.argv.slice(2)
@@ -60,7 +63,15 @@ const mcp = async (run, key, name, toolArgs) => {
 const init = async () => {
   const workers = Number(flag("workers", "2"))
   const runId = flag("run", `swarm-${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "")}`)
-  const run = { runId, host: flag("host", DEFAULT_HOST), board: runId, model: flag("model", DEFAULT_MODEL), workers: [] }
+  const run = {
+    runId,
+    host: flag("host", DEFAULT_HOST),
+    board: runId,
+    model: flag("model", DEFAULT_MODEL),
+    provider: flag("provider", MODEL_PROVIDER),
+    providerExtension: flag("provider-extension", PROVIDER_EXTENSION),
+    workers: []
+  }
   const claimed = await api(run, "POST", "/api/keys/claim", null, { name: "orchestrator" })
   if (claimed.status !== 201) throw new Error(`claim failed ${claimed.status}: ${JSON.stringify(claimed.body)}`)
   run.ownerKey = claimed.body.key
@@ -111,7 +122,7 @@ const ensureWorktree = (run, worker) => {
 
 const scrubbedEnv = (run, worker) => {
   const env = {}
-  for (const name of ["PATH", "HOME", "USER", "SHELL", "TERM", "LANG", "TMPDIR"]) {
+  for (const name of PASSTHROUGH_ENV) {
     if (process.env[name] !== undefined) env[name] = process.env[name]
   }
   return {
@@ -130,9 +141,13 @@ const runWorker = (run, worker) =>
   new Promise((done) => {
     const cwd = ensureWorktree(run, worker)
     const logPath = join(STATE_DIR, `${run.runId}-${worker.name}.log`)
+    const piArgs = ["-p", "--no-session", "--no-extensions", "--no-skills", "-e", join(REPO, "pi", "index.ts")]
+    if (run.providerExtension) piArgs.push("-e", run.providerExtension)
+    if (run.provider) piArgs.push("--provider", run.provider)
+    piArgs.push("--model", run.model, "--tools", WORKER_TOOLS, workerPrompt(run, worker))
     const child = spawn(
       "pi",
-      ["-p", "--no-session", "--no-extensions", "--no-skills", "-e", join(REPO, "pi", "index.ts"), "--model", run.model, "--tools", WORKER_TOOLS, workerPrompt(run, worker)],
+      piArgs,
       { cwd, env: scrubbedEnv(run, worker), stdio: ["ignore", "pipe", "pipe"] }
     )
     const chunks = []
