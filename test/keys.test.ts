@@ -4,7 +4,14 @@ import { describe, expect, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { BoardConflictError } from "../worker/board-service"
 import { authenticateKey, boardIsLocked, claimBoard, initKeySchema, mintKey, revokeKey } from "../worker/key-store"
-import { bindActorFields, parseKey, requiresOwnership, restAllowed, toolAllowed } from "../worker/keys"
+import {
+  bindActorFields,
+  constantTimeEqual,
+  parseKey,
+  requiresOwnership,
+  restAllowed,
+  toolAllowed
+} from "../worker/keys"
 const makeFakeStorage = () => {
   const db = new DatabaseSync(":memory:")
   const sql = {
@@ -72,6 +79,15 @@ describe("board keys", () => {
       expect(lastOwner).toBeInstanceOf(BoardConflictError)
     }).pipe(Effect.provide(makeTestLayer()))
   )
+
+  it("compares strings in constant time", () => {
+    expect(constantTimeEqual("abc123", "abc123")).toBe(true)
+    expect(constantTimeEqual("", "")).toBe(true)
+    expect(constantTimeEqual("abc123", "abc124")).toBe(false)
+    expect(constantTimeEqual("abc123", "abc12")).toBe(false)
+    expect(constantTimeEqual("abc12", "abc123")).toBe(false)
+    expect(constantTimeEqual("abc", "xyz")).toBe(false)
+  })
 
   it("rejects malformed keys", () => {
     expect(parseKey("blk.swarm.zz.yy")).toBeNull()
