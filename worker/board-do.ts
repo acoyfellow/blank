@@ -37,6 +37,40 @@ import {
   resetAndSeedDemo
 } from "./board-service"
 import { buildNeedsYouPayload, sendNeedsYouWebhook } from "./webhook"
+import {
+  authenticateKey,
+  boardIsLocked,
+  claimBoard,
+  initKeySchema,
+  listKeys,
+  mintKey,
+  revokeKey
+} from "./key-store"
+import {
+  type Principal,
+  MintKeyInput,
+  OPERATOR,
+  actsAsOperator,
+  bearerToken,
+  bindActorFields,
+  keyActor,
+  parseKey,
+  requiresOwnership,
+  restAllowed,
+  sameActor,
+  toolAllowed
+} from "./keys"
+
+const decodeMintKey = Schema.decodeUnknownSync(Schema.fromJsonString(MintKeyInput))
+const decodeClaimBoard = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ name: Schema.String }))
+)
+
+class BoardAuthError extends Error {
+  constructor(readonly status: 401 | 403, message: string) {
+    super(message)
+  }
+}
 
 const decodeCreate = Schema.decodeUnknownSync(Schema.fromJsonString(CreateThreadInput))
 const decodeReply = Schema.decodeUnknownSync(Schema.fromJsonString(ReplyInput))
@@ -290,6 +324,7 @@ export class BoardDO extends DurableObject<BoardDOEnv> {
     const program = Effect.gen(function* () {
       if (!self.initialized) {
         yield* initSchema
+        yield* initKeySchema
         const snapshot = yield* getSnapshot("default")
         if (snapshot.threads.length === 0 && self.env.BLANK_AUTOSEED !== "false") {
           yield* resetAndSeedDemo
@@ -397,9 +432,70 @@ export class BoardDO extends DurableObject<BoardDOEnv> {
     }
   }
 
+  private async resolvePrincipal(request: Request, url: URL): Promise<Principal> {
+    const boardName = request.headers.get("x-blank-board") ?? "default"
+    const raw = bearerToken(request) ?? url.searchParams.get("key")
+    if (raw !== null && raw.length > 0) {
+      const parsed = parseKey(raw)
+      if (parsed === null || parsed.board !== boardName) {
+        throw new BoardAuthError(401, "invalid board key")
+      }
+      const principal = await this.run(authenticateKey(parsed))
+      if (principal === null) throw new BoardAuthError(401, "invalid or revoked board key")
+      return principal
+    }
+    if (request.headers.get("x-blank-operator") === "access") return OPERATOR
+    if (await this.run(boardIsLocked)) {
+      throw new BoardAuthError(401, "board is locked: present a board key")
+    }
+    return OPERATOR
+  }
+
+  private async handleKeys(
+    request: Request,
+    path: string,
+    principal: Principal,
+    boardName: string
+  ): Promise<Response | null> {
+    if (path === "/api/keys/claim" && request.method === "POST") {
+      const input = decodeClaimBoard(await request.text())
+      const minted = await this.run(claimBoard(boardName, input.name))
+      return Response.json(minted, { status: 201 })
+    }
+    if (!path.startsWith("/api/keys")) return null
+    if (!actsAsOperator(principal)) throw new BoardAuthError(403, "owner key required")
+    if (path === "/api/keys" && request.method === "GET") {
+      return Response.json({ keys: await this.run(listKeys) })
+    }
+    if (path === "/api/keys" && request.method === "POST") {
+      const input = decodeMintKey(await request.text())
+      const minted = await this.run(mintKey(boardName, input.name, input.role ?? "worker"))
+      return Response.json(minted, { status: 201 })
+    }
+    const revokeMatch = path.match(/^\/api\/keys\/([^/]+)\/revoke$/)
+    if (revokeMatch && request.method === "POST") {
+      const revoked = await this.run(revokeKey(decodeURIComponent(revokeMatch[1] ?? "")))
+      return Response.json(revoked)
+    }
+    return Response.json({ error: "not found" }, { status: 404 })
+  }
+
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url)
     const path = url.pathname
+    const boardName = request.headers.get("x-blank-board") ?? "default"
+
+    let principal: Principal
+    try {
+      principal = await this.resolvePrincipal(request, url)
+      const keysResponse = await this.handleKeys(request, path, principal, boardName)
+      if (keysResponse) return keysResponse
+      if (!restAllowed(principal, request.method, path)) {
+        throw new BoardAuthError(403, `board key cannot ${request.method} ${path}`)
+      }
+    } catch (error) {
+      return this.errorResponse(error)
+    }
 
     if (path === "/api/stream" && request.headers.get("upgrade") === "websocket") {
       const pair = new WebSocketPair()
@@ -531,12 +627,19 @@ export class BoardDO extends DurableObject<BoardDOEnv> {
       }
 
       if (path === "/mcp" && request.method === "POST") {
-        const boardName = request.headers.get("x-blank-board") ?? "default"
-        return await this.handleMcp(await request.text(), boardName)
+        return await this.handleMcp(await request.text(), boardName, principal)
       }
 
       return Response.json({ error: "not found" }, { status: 404 })
     } catch (error) {
+      return this.errorResponse(error)
+    }
+  }
+
+  private errorResponse(error: unknown): Response {
+      if (error instanceof BoardAuthError) {
+        return Response.json({ error: error.message }, { status: error.status })
+      }
       if (error instanceof BoardNotFoundError) {
         return Response.json({ error: `thread ${error.id} not found` }, { status: 404 })
       }
@@ -548,10 +651,13 @@ export class BoardDO extends DurableObject<BoardDOEnv> {
       }
       const message = error instanceof Error ? error.message : String(error)
       return Response.json({ error: message }, { status: 400 })
-    }
   }
 
-  private async handleMcp(rawBody: string, boardName: string): Promise<Response> {
+  private async handleMcp(
+    rawBody: string,
+    boardName: string,
+    principal: Principal
+  ): Promise<Response> {
     const rpc = decodeMcpRpc(rawBody)
     const id = rpc.id ?? null
 
@@ -571,13 +677,33 @@ export class BoardDO extends DurableObject<BoardDOEnv> {
       return Response.json({
         jsonrpc: "2.0",
         id,
-        result: { tools: MCP_TOOLS }
+        result: { tools: MCP_TOOLS.filter((tool) => toolAllowed(principal, tool.name)) }
       })
     }
 
     if (rpc.method === "tools/call") {
       const name = typeof rpc.params?.name === "string" ? rpc.params.name : ""
-      const args = rpc.params?.arguments ?? {}
+      const rawArgs = rpc.params?.arguments ?? {}
+      if (!toolAllowed(principal, name)) {
+        return Response.json(
+          { jsonrpc: "2.0", id, error: { code: -32003, message: `forbidden: ${name} for this key` } },
+          { status: 403 }
+        )
+      }
+      const args =
+        principal.kind === "key" && !actsAsOperator(principal)
+          ? bindActorFields(rawArgs, principal)
+          : rawArgs
+      if (principal.kind === "key" && requiresOwnership(principal, name)) {
+        const threadId = (args as { threadId?: unknown }).threadId
+        const detail = await this.run(getThreadDetail(typeof threadId === "string" ? threadId : ""))
+        if (!sameActor(detail.thread.assignee, keyActor(principal))) {
+          return Response.json(
+            { jsonrpc: "2.0", id, error: { code: -32003, message: "forbidden: thread is not claimed by this key" } },
+            { status: 403 }
+          )
+        }
+      }
       const payload = await this.runMcpTool(name, args, boardName)
       return Response.json({
         jsonrpc: "2.0",

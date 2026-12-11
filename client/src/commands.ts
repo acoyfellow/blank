@@ -164,11 +164,29 @@ const resolveClientBoard = (): string => {
   }
 }
 
+const BOARD_KEY_STORAGE = "blank.boardKey"
+
+const resolveBoardKey = (): string | null => {
+  if (typeof window === "undefined") return null
+  const fromHash = new URLSearchParams(window.location.hash.slice(1)).get("key")
+  if (fromHash) {
+    window.localStorage.setItem(BOARD_KEY_STORAGE, fromHash)
+    window.history.replaceState(null, "", window.location.pathname + window.location.search)
+    return fromHash
+  }
+  return window.localStorage.getItem(BOARD_KEY_STORAGE)
+}
+
 const withBoard = (path: string): string => {
+  const params = new URLSearchParams()
   const board = resolveClientBoard()
-  if (board === "default") return path
+  if (board !== "default") params.set("board", board)
+  const key = resolveBoardKey()
+  if (key) params.set("key", key)
+  const query = params.toString()
+  if (query.length === 0) return path
   const sep = path.includes("?") ? "&" : "?"
-  return `${path}${sep}board=${encodeURIComponent(board)}`
+  return `${path}${sep}${query}`
 }
 
 const fetchJson = (url: string, init?: RequestInit) =>

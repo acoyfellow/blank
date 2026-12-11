@@ -60,10 +60,17 @@ const mcpCall = async (tool: string, args: Record<string, unknown>): Promise<unk
   const cfg = loadConfig()
   rpcSeq += 1
   const headers: Record<string, string> = { "content-type": "application/json" }
-  const token = accessTokenFor(cfg.url)
-  if (token) headers["cf-access-jwt-assertion"] = token
+  const boardKey = process.env.BLANK_KEY?.trim()
+  if (boardKey) {
+    headers.authorization = `Bearer ${boardKey}`
+  } else {
+    const token = accessTokenFor(cfg.url)
+    if (token) headers["cf-access-jwt-assertion"] = token
+  }
 
-  const res = await fetch(`${cfg.url}/mcp`, {
+  const board = process.env.BLANK_BOARD?.trim()
+  const mcpUrl = board ? `${cfg.url}/mcp?board=${encodeURIComponent(board)}` : `${cfg.url}/mcp`
+  const res = await fetch(mcpUrl, {
     method: "POST",
     headers,
     body: JSON.stringify({

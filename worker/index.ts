@@ -2,6 +2,7 @@ import { Effect } from "effect"
 import { verifyAccessJwt } from "./access"
 import { BoardDO } from "./board-do"
 import { handleDocsRequest } from "./docs"
+import { bearerToken, parseKey } from "./keys"
 
 export { BoardDO }
 
@@ -38,8 +39,9 @@ export default {
       return docsResponse
     }
 
+    const presentedKey = parseKey(bearerToken(request) ?? url.searchParams.get("key") ?? "")
     let verifiedEmail: string | null = null
-    if (env.ACCESS_TEAM_DOMAIN && env.ACCESS_AUD) {
+    if (env.ACCESS_TEAM_DOMAIN && env.ACCESS_AUD && presentedKey === null) {
       const authResult = await Effect.runPromise(
         verifyAccessJwt(request, env.ACCESS_TEAM_DOMAIN, env.ACCESS_AUD).pipe(
           Effect.map((email) => ({ ok: true as const, email })),
@@ -62,9 +64,12 @@ export default {
       const id = env.BOARDS.idFromName(boardName)
       const stub = env.BOARDS.get(id)
       const headers = new Headers(request.headers)
+      headers.delete("x-blank-user")
+      headers.delete("x-blank-operator")
       headers.set("x-blank-board", boardName)
       if (verifiedEmail) {
         headers.set("x-blank-user", verifiedEmail)
+        headers.set("x-blank-operator", "access")
       }
       const forwarded = new Request(request, { headers })
       return stub.fetch(forwarded)

@@ -1,0 +1,14 @@
+[
+  {
+    "title": "Document board keys in docs/mcp.md",
+    "body": "Add a section 'Board keys' to docs/mcp.md. Explain: POST /api/keys/claim locks a board and returns an owner key; owners mint worker or lead keys with POST /api/keys; keys go in 'Authorization: Bearer'; workers cannot create tasks and can only reply/complete/release threads they claimed; actor is bound to the key. Read worker/keys.ts for facts. Check: npm run typecheck"
+  },
+  {
+    "title": "Add a test that a lead key may create tasks but not mint keys",
+    "body": "In test/keys.test.ts add one test asserting toolAllowed(lead, 'blank_task_create') is true and restAllowed(lead, 'POST', '/api/keys') is false. Check: npx vitest run test/keys.test.ts"
+  },
+  {
+    "title": "Add board keys to docs/limits.md",
+    "body": "Add a short bullet list to docs/limits.md describing limits of board keys: keys are bearer secrets, stored only as SHA-256 hashes, revocation is immediate, the last owner key cannot be revoked, and a key works on exactly one board. Check: npm run typecheck"
+  }
+]
